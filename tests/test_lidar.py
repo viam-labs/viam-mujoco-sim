@@ -248,3 +248,20 @@ def test_range_noise_varies_each_scan_around_the_truth(sim):
     assert ranges.std() == pytest.approx(0.01, rel=0.4)
     exact = LidarHandle(sim, "exact", {"position": [0, 0, 0.2]})
     assert np.array_equal(exact.scan(), exact.scan())
+
+
+def test_laser_scan_is_one_range_per_ray_in_the_mir_shape(sim):
+    wall_ahead_x(sim)
+    lidar = LidarHandle(sim, "lidar", {"position": [0, 0, 0.2], "range_noise_m": 0.01})
+    out = lidar.laser_scan()
+    (entry,) = out["scans"]
+    msg = entry["message"]
+    assert entry["topic"] == "lidar" and msg["header"]["frame_id"] == "lidar"
+    assert len(msg["ranges"]) == 360 and msg["angle_min"] == 0.0
+    assert msg["angle_increment"] == pytest.approx(math.radians(1))
+    assert msg["ranges"][0] == pytest.approx(1.0, abs=0.05)  # ray 0 along +X hits the wall
+    assert msg["ranges"][180] is None  # behind: a miss
+    # the same hits as the point cloud's
+    assert sum(r is not None for r in msg["ranges"]) == len(lidar.scan())
+    with pytest.raises(ValueError, match="2D"):
+        LidarHandle(sim, "3d", {"position": [0, 0, 0.2], "channels": 4, "vertical_fov_deg": [-5, 5]}).laser_scan()
