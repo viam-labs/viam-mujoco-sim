@@ -938,7 +938,8 @@ yard with a LIDAR on its top plate, odometry and an overview camera.
 | `chassis` | string | No | the file's one top-level body | The chassis body, as named in the file. |
 | `wheels` | object | No | inferred | The driven wheel joints, `{"left": ["joint", ...], "right": ["joint", ...]}`, as named in the file. |
 | `forward_axis` | string | No | inferred | The chassis's forward axis: `"+x"`, `"-x"`, `"+y"` or `"-y"`. A swerve base's defaults to `"+x"` (ROS): its axles steer, so they can't tell. |
-| `kinematics` | string | No | inferred | `"differential"` or `"swerve"`. Swerve when two or more steer hinges are actuated; set it for a swerve file with no actuators. |
+| `kinematics` | string | No | inferred | `"differential"`, `"swerve"` or `"ackermann"`. Swerve when two or more steer hinges are actuated; set it for a swerve file with no actuators. |
+| `min_turning_radius_m` | float | With `"ackermann"` | | A car-like base's tightest turn, at the base origin. `SetVelocity` and `SetPower` clamp the yaw rate to \|speed\| ÷ this, a turn with no speed does nothing, sideways motion is rejected, `Spin` fails, and `GetProperties` reports it as the turning radius. The motion is an ideal bicycle model; the wheels don't steer. |
 | `wheel_radius_m` | float | No | inferred | Wheel radius in meters. |
 | `max_linear_mps` | float | Asset's, else from the file | | Top speed in meters per second; scales `SetPower`. Required when neither the asset nor the wheels' velocity actuators give it. |
 | `max_angular_dps` | float | Asset's, else from the file | | Top yaw rate in degrees per second; scales `SetPower`. Same default. |
@@ -1127,6 +1128,8 @@ clouds.
 | `world` | string | Yes | | The world component's name. |
 | `range_min_m` | float | No | `0.15` | Nearer hits are dropped. |
 | `range_max_m` | float | No | `12` | Farther hits are dropped. |
+| `range_noise_m` | float | No | `0` | Standard deviation of Gaussian noise on each hit's range, in meters. Real lidars are about `0.01`. Set it for nav-stack SLAM: it drops a scan identical to the last one as a frozen driver, so an exact lidar on a still robot maps nothing. |
+| `seed` | int | No | `0` | Noise generator seed, 0 or more. |
 | `angular_resolution_deg` | float | No | `1` | Ray spacing, 0.1 to 360. Rays are spread evenly round the full circle. |
 | `channels` | int | No | `1` | Rings of rays, 1 to 128. More than 1 makes a 3D LIDAR. |
 | `vertical_fov_deg` | [min, max] | No | `[0, 0]` | The lowest and highest ring's elevation in degrees above the scan plane, each within ±90. Rings are spread evenly between them; one ring uses the midpoint. |

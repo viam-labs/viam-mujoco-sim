@@ -10,6 +10,10 @@ Attributes:
   vertical_fov_deg ([min, max])  - lowest and highest ring elevation, degrees
                                    from the scan plane, within +-90 (default
                                    [0, 0]; one ring uses the midpoint)
+  range_noise_m (float)          - std of Gaussian noise on each hit's range (default 0:
+                                   exact; real lidars are ~0.01, and SLAM that drops
+                                   repeated identical scans needs some)
+  seed (int)                     - noise generator seed, 0 or more (default 0)
   position ([x,y,z] m)           - fallback placement when no frame is set
                                    (default (0, 0, 0.2))
 
@@ -47,8 +51,10 @@ from .utils import (
     apply_frame_to_attrs,
     finite_number,
     get_attrs,
+    non_negative_number,
     positive_number,
     validate_sim_component,
+    whole_number,
 )
 
 
@@ -78,6 +84,8 @@ class MujocoLidar(Camera, EasyResource):
         range_max = positive_number(config.name, attrs, "range_max_m", DEFAULT_LIDAR_RANGE_MAX_M)
         if range_max <= raw_min:
             raise ValueError(f"{config.name}: range_max_m must be greater than range_min_m")
+        non_negative_number(config.name, attrs, "range_noise_m", 0.0)
+        whole_number(config.name, attrs, "seed", 0, minimum=0)
         resolution = positive_number(
             config.name, attrs, "angular_resolution_deg", DEFAULT_LIDAR_RESOLUTION_DEG
         )

@@ -445,7 +445,10 @@ def test_camera_on_the_rover_looks_forward(rover_cell):
         ({"mjcf": "viam_rover/rover.xml", "max_angular_dps": "fast"}, "max_angular_dps"),
         ({"asset": "viam_rover", "move_timeout_margin_sec": "soon"}, "move_timeout_margin_sec"),
         ({"asset": "viam_rover", "planning_geometry": "hull"}, 'planning_geometry must be "box" or "mesh"'),
-        ({"asset": "viam_rover", "kinematics": "mecanum"}, 'kinematics must be "differential" or "swerve"'),
+        ({"asset": "viam_rover", "kinematics": "mecanum"}, 'kinematics must be "differential", "swerve" or "ackermann"'),
+        ({"asset": "viam_rover", "kinematics": "ackermann"}, "set min_turning_radius_m"),
+        ({"asset": "viam_rover", "min_turning_radius_m": 0.8}, "set min_turning_radius_m"),
+        ({"asset": "viam_rover", "kinematics": "ackermann", "min_turning_radius_m": 0}, "min_turning_radius_m must be"),
     ],
 )
 def test_base_validate_rejects_bad_values(attrs, message):
@@ -718,6 +721,17 @@ def test_movement_sensor_serves_odometry(rover_cell):
         run(sensor.close())
 
 
+def test_car_nav_example_validates():
+    import json
+    import pathlib
+
+    example = json.loads((pathlib.Path(__file__).parent.parent / "examples" / "car-nav.json").read_text())
+    (car,) = [c for c in example["components"] if c["name"] == "car"]
+    MujocoBase.validate_config(config("car", car["attributes"]))
+    nav = next(s for s in example["services"] if s["name"] == "nav")["attributes"]
+    assert nav["min_turning_radius_m"] == car["attributes"]["min_turning_radius_m"]
+
+
 def test_rover_nav_example_validates():
     import json
     import pathlib
@@ -737,7 +751,7 @@ def test_rover_nav_example_validates():
     "example",
     [
         "rover-lidar.json", "rover-nav.json", "husky-lidar.json", "lite6-pick.json", "ur5e-pick.json",
-        "depalletize.json", "husky-ur5e.json",
+        "depalletize.json", "husky-ur5e.json", "car-nav.json",
     ],
 )
 def test_example_obstacles_validate(example):

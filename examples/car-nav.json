@@ -1,0 +1,291 @@
+{
+  "modules": [
+    {
+      "type": "local",
+      "name": "mujoco-sim",
+      "executable_path": "/ABSOLUTE/PATH/TO/viam-mujoco-sim/run.sh"
+    },
+    {
+      "type": "local",
+      "name": "nav-stack",
+      "executable_path": "/ABSOLUTE/PATH/TO/nav-stack/run.sh"
+    }
+  ],
+  "components": [
+    {
+      "name": "sim-world",
+      "api": "rdk:component:generic",
+      "model": "viam-labs:mujoco-sim:world",
+      "attributes": {}
+    },
+    {
+      "name": "wall-n",
+      "api": "rdk:component:generic",
+      "model": "viam-labs:mujoco-sim:obstacle",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": 0,
+          "y": 3500,
+          "z": 250
+        },
+        "geometry": {
+          "type": "box",
+          "x": 9000,
+          "y": 40,
+          "z": 500
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "color": [
+          0.8,
+          0.8,
+          0.8
+        ]
+      }
+    },
+    {
+      "name": "wall-s",
+      "api": "rdk:component:generic",
+      "model": "viam-labs:mujoco-sim:obstacle",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": 0,
+          "y": -3500,
+          "z": 250
+        },
+        "geometry": {
+          "type": "box",
+          "x": 9000,
+          "y": 40,
+          "z": 500
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "color": [
+          0.7,
+          0.7,
+          0.8
+        ]
+      }
+    },
+    {
+      "name": "wall-e",
+      "api": "rdk:component:generic",
+      "model": "viam-labs:mujoco-sim:obstacle",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": 4500,
+          "y": 0,
+          "z": 250
+        },
+        "geometry": {
+          "type": "box",
+          "x": 40,
+          "y": 7040,
+          "z": 500
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "color": [
+          0.8,
+          0.7,
+          0.7
+        ]
+      }
+    },
+    {
+      "name": "wall-w",
+      "api": "rdk:component:generic",
+      "model": "viam-labs:mujoco-sim:obstacle",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": -4500,
+          "y": 0,
+          "z": 250
+        },
+        "geometry": {
+          "type": "box",
+          "x": 40,
+          "y": 7040,
+          "z": 500
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "color": [
+          0.7,
+          0.8,
+          0.7
+        ]
+      }
+    },
+    {
+      "name": "island",
+      "api": "rdk:component:generic",
+      "model": "viam-labs:mujoco-sim:obstacle",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": 0,
+          "y": 0,
+          "z": 250
+        },
+        "geometry": {
+          "type": "box",
+          "x": 4500,
+          "y": 2500,
+          "z": 500
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "color": [
+          0.6,
+          0.6,
+          0.6
+        ]
+      }
+    },
+    {
+      "name": "crate",
+      "api": "rdk:component:generic",
+      "model": "viam-labs:mujoco-sim:obstacle",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": 2000,
+          "y": 2400,
+          "z": 250
+        },
+        "geometry": {
+          "type": "box",
+          "x": 500,
+          "y": 500,
+          "z": 500
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "color": [
+          0.9,
+          0.3,
+          0.2
+        ]
+      }
+    },
+    {
+      "name": "car",
+      "api": "rdk:component:base",
+      "model": "viam-labs:mujoco-sim:base",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": -3375,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "asset": "clearpath_husky",
+        "kinematics": "ackermann",
+        "min_turning_radius_m": 0.8
+      }
+    },
+    {
+      "name": "lidar",
+      "api": "rdk:component:camera",
+      "model": "viam-labs:mujoco-sim:lidar",
+      "frame": {
+        "parent": "car",
+        "translation": {
+          "x": 0,
+          "y": 250,
+          "z": 420
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "range_noise_m": 0.01
+      }
+    },
+    {
+      "name": "odometry",
+      "api": "rdk:component:movement_sensor",
+      "model": "viam-labs:mujoco-sim:movement_sensor",
+      "attributes": {
+        "world": "sim-world",
+        "base": "car",
+        "linear_scale_error": 0.02,
+        "heading_drift_dps": 0.05
+      }
+    },
+    {
+      "name": "scene-cam",
+      "api": "rdk:component:camera",
+      "model": "viam-labs:mujoco-sim:camera",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": 0,
+          "y": -6500,
+          "z": 7000
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "width": 1280,
+        "height": 720
+      }
+    },
+    {
+      "name": "nav-view",
+      "api": "rdk:component:camera",
+      "model": "viam-labs:nav-stack:nav-camera",
+      "attributes": {
+        "navigation": "nav"
+      }
+    }
+  ],
+  "services": [
+    {
+      "name": "slam",
+      "api": "rdk:service:slam",
+      "model": "viam-labs:nav-stack:slam",
+      "attributes": {
+        "base": "car",
+        "movement_sensor": "odometry",
+        "lidar": "lidar",
+        "movement_sensor_yaw_deg": 0,
+        "mode": "mapping",
+        "maps_dir": "/tmp/nav-maps",
+        "active_map": "car-loop"
+      }
+    },
+    {
+      "name": "nav",
+      "api": "rdk:service:navigation",
+      "model": "viam-labs:nav-stack:navigation",
+      "attributes": {
+        "slam_service": "slam",
+        "base": "car",
+        "kinematics": "ackermann",
+        "min_turning_radius_m": 0.8,
+        "footprint_length_m": 0.99,
+        "footprint_width_m": 0.67
+      }
+    }
+  ]
+}

@@ -408,3 +408,17 @@ def test_lowering_the_floor_under_a_base_rolls_back(rover, sim):
     with pytest.raises(ValueError, match="floor_z isn't supported with a mobile base"):
         sim.configure_world(WorldConfig.from_attrs({"floor_z": -0.9}))
     assert sim.cfg.floor_z == 0.0
+
+
+def test_ackermann_base_turns_no_tighter_than_its_radius(sim):
+    car = BaseHandle(sim, "rover", {"asset": "viam_rover", "kinematics": "ackermann", "min_turning_radius_m": 0.8})
+    car.set_velocity(0.0, 1.0)  # spin in place: nothing
+    sim.advance(0.5)
+    assert pose(sim) == pytest.approx((0.0, 0.0, 0.0), abs=1e-6)
+    car.set_velocity(0.2, 5.0)  # asks for a 4 cm radius; drives the 0.8 m one
+    sim.advance(1.0)
+    assert pose(sim)[2] == pytest.approx(0.2 / 0.8, abs=0.01)
+    with pytest.raises(ValueError, match="sideways"):
+        car.set_velocity(0.2, 0.0, 0.1)
+    with pytest.raises(ValueError, match="spin"):
+        car.spin(1.0, 30.0)

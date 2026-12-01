@@ -236,3 +236,15 @@ def test_frames_keep_the_lidars_parent_while_it_scans(running_sim):
     assert np.array_equal(camera.get_rgb(), before)  # the scene is still: only a hidden rover changes a frame
     changed = int(np.any(frames[0] != before, axis=2).sum())
     assert changed == 0, f"{changed} pixels lost the rover"
+
+
+def test_range_noise_varies_each_scan_around_the_truth(sim):
+    wall_ahead_x(sim)
+    lidar = LidarHandle(sim, "lidar", {"position": [0, 0, 0.2], "range_noise_m": 0.01, "seed": 3})
+    a, b = lidar.scan(), lidar.scan()
+    assert not np.array_equal(a, b)  # a still lidar's scans differ, as a real one's do
+    ranges = np.linalg.norm(a, axis=1) * np.abs(np.cos(np.arctan2(a[:, 1], a[:, 0])))  # x of each hit
+    assert ranges.mean() == pytest.approx(1.0, abs=0.005)
+    assert ranges.std() == pytest.approx(0.01, rel=0.4)
+    exact = LidarHandle(sim, "exact", {"position": [0, 0, 0.2]})
+    assert np.array_equal(exact.scan(), exact.scan())

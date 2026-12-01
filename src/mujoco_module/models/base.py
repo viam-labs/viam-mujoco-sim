@@ -24,9 +24,13 @@ Attributes:
   max_angular_dps (float)         - top yaw rate; scales SetPower (default as above)
   move_timeout_margin_sec (float) - sim time MoveStraight/Spin may go without
                                     progress before they fail as stalled (default 2)
-  kinematics (string)             - "differential" or "swerve" (each wheel on its own steer
-                                    hinge: SetVelocity/SetPower linear.x drives it sideways);
-                                    default swerve when two or more steer hinges are actuated
+  kinematics (string)             - "differential", "swerve" (each wheel on its own steer
+                                    hinge: SetVelocity/SetPower linear.x drives it sideways),
+                                    or "ackermann" (car-like: the yaw rate is clamped to
+                                    |speed| / min_turning_radius_m, Spin fails; the wheels
+                                    themselves don't steer); default swerve when two or more
+                                    steer hinges are actuated
+  min_turning_radius_m (float)    - ackermann only, required: the tightest turn, at the base origin
   planning_geometry (string)      - what GetGeometries serves: "box" (default), one box
                                     around the chassis's collision geoms; "mesh", those
                                     geoms' convex hulls as one mesh
@@ -97,8 +101,11 @@ class MujocoBase(Base, EasyResource):
                 raise ValueError(f"{name}: mjcf must be an .xml (MJCF) or .urdf file, got {path.name}")
         if attrs.get("drive", "ideal") not in ("ideal", "wheels"):
             raise ValueError(f'{name}: drive must be "ideal" or "wheels"')
-        if attrs.get("kinematics", "differential") not in ("differential", "swerve"):
-            raise ValueError(f'{name}: kinematics must be "differential" or "swerve"')
+        kinematics = attrs.get("kinematics", "differential")
+        if kinematics not in ("differential", "swerve", "ackermann"):
+            raise ValueError(f'{name}: kinematics must be "differential", "swerve" or "ackermann"')
+        if (kinematics == "ackermann") != ("min_turning_radius_m" in attrs):
+            raise ValueError(f'{name}: set min_turning_radius_m with kinematics "ackermann" (and only then)')
         if attrs.get("planning_geometry", "box") not in ("box", "mesh"):
             raise ValueError(f'{name}: planning_geometry must be "box" or "mesh"')
         if "chassis" in attrs and (not isinstance(attrs["chassis"], str) or not attrs["chassis"]):
@@ -120,7 +127,7 @@ class MujocoBase(Base, EasyResource):
         if wheels is not None:
             for joint in sorted(set(wheels["left"]) & set(wheels["right"])):
                 raise ValueError(f"{name}: wheels joint {joint!r} is on both sides")
-        for key in ("wheel_radius_m", "max_linear_mps", "max_angular_dps"):
+        for key in ("wheel_radius_m", "max_linear_mps", "max_angular_dps", "min_turning_radius_m"):
             if key in attrs:
                 positive_number(name, attrs, key, 0.0)
         positive_number(name, attrs, "move_timeout_margin_sec", DEFAULT_BASE_MOVE_MARGIN_S)
@@ -206,10 +213,11 @@ class MujocoBase(Base, EasyResource):
         raise ValueError(f"unknown command {command.get('command')!r}; try get_true_pose")
 
     async def get_properties(self, **kwargs) -> Base.Properties:
-        base = self._h().base
+        handle = self._h()
+        base = handle.base
         return Base.Properties(
             width_meters=base.track,
-            turning_radius_meters=0.0,
+            turning_radius_meters=handle.min_turn_m or 0.0,
             wheel_circumference_meters=2 * math.pi * base.radius,
         )
 
