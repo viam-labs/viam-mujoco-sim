@@ -34,6 +34,7 @@ from viam.proto.component.camera import GetPropertiesResponse
 from viam.resource.base import ResourceBase
 from viam.resource.easy_resource import EasyResource
 from viam.resource.types import Model, ModelFamily
+from viam.utils import ValueTypes
 
 from .. import FAMILY, NAMESPACE
 from ..handles import (
@@ -142,6 +143,11 @@ class MujocoLidar(Camera, EasyResource):
     async def get_point_cloud(self, **kwargs) -> Tuple[bytes, str]:
         points = await asyncio.to_thread(self._h().scan)
         return encode_pcd(points), CameraMimeType.PCD
+
+    async def do_command(self, command: Mapping[str, ValueTypes], **kwargs) -> Mapping[str, ValueTypes]:
+        if command.get("command") == "get_laser_scan":
+            return await asyncio.to_thread(self._h().laser_scan)
+        raise ValueError(f"unknown command {command.get('command')!r}; try get_laser_scan")
 
     async def get_geometries(self, **kwargs):
         return []

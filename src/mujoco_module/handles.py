@@ -1901,7 +1901,7 @@ class LidarHandle:
         resolution = float(attrs.get("angular_resolution_deg", DEFAULT_LIDAR_RESOLUTION_DEG))
         count = max(1, round(360.0 / resolution))  # evenly spaced around the full circle
         theta = 2.0 * math.pi * np.arange(count) / count
-        channels = int(attrs.get("channels", 1))
+        channels = self._channels = int(attrs.get("channels", 1))
         low, high = (float(v) for v in attrs.get("vertical_fov_deg", (0.0, 0.0)))
         elevations = np.radians(np.linspace(low, high, channels) if channels > 1 else [(low + high) / 2])
         el, az = np.meshgrid(elevations, theta, indexing="ij")  # rows are rings
@@ -1924,8 +1924,8 @@ class LidarHandle:
     def close(self) -> None:
         self._sim.remove_contribution(self.name)
 
-    def scan(self) -> np.ndarray:
-        """Hit points in the sensor frame, meters, float32, z = 0."""
+    def _ranges(self) -> np.ndarray:
+        """Each ray's range in meters (noise added), NaN for a miss or out of range."""
 
         def cast() -> np.ndarray:
             self._sim.require_world()
@@ -1952,10 +1952,34 @@ class LidarHandle:
 
         dist = self._sim.run(cast)
         keep = (dist >= self.range_min_m) & (dist <= self.range_max_m)  # misses are -1
-        hits = dist[keep]
         if self._range_noise_m > 0:
-            hits = hits + self._rng.normal(0.0, self._range_noise_m, len(hits))
-        return (self._rays[keep] * hits[:, None]).astype(np.float32)
+            dist[keep] += self._rng.normal(0.0, self._range_noise_m, int(keep.sum()))
+        dist[~keep] = np.nan
+        return dist
+
+    def scan(self) -> np.ndarray:
+        """Hit points in the sensor frame, meters, float32, z = 0."""
+        dist = self._ranges()
+        keep = ~np.isnan(dist)
+        return (self._rays[keep] * dist[keep, None]).astype(np.float32)
+
+    def laser_scan(self) -> dict[str, Any]:
+        """A 2D scan as a ROS LaserScan message, in the shape the MiR lidar's
+        get_laser_scan DoCommand serves (what nav-stack reads): one range per
+        ray from ray 0 (+X) counterclockwise, None for a miss, sensor frame."""
+        if self._channels != 1:
+            raise ValueError(f"lidar {self.name!r}: get_laser_scan is for a 2D lidar (channels 1)")
+        ranges = [None if math.isnan(r) else float(r) for r in self._ranges()]
+        message = {
+            "header": {"frame_id": self.name},
+            "angle_min": 0.0,
+            "angle_max": 2.0 * math.pi * (len(ranges) - 1) / len(ranges),
+            "angle_increment": 2.0 * math.pi / len(ranges),
+            "range_min": self.range_min_m,
+            "range_max": self.range_max_m,
+            "ranges": ranges,
+        }
+        return {"scans": [{"topic": self.name, "age_s": 0.0, "message": message}]}
 
 
 CONVEYOR_PERIOD_M = 0.05  # the belt shifts back by this much; it overhangs each end by up to this
