@@ -257,3 +257,38 @@ def test_moved_prop_stays_moved_across_rebuilds(sim):
     sim.advance(1.0)
     sim.set_contribution("cabinet", CABINET)
     assert on_cabinet(sim)
+
+
+def test_not_put_back_into_something_that_overlaps_its_spawn(sim, caplog):
+    configure(sim, CUP)
+    sim.advance(1.0)
+    fell = where(sim)
+    sim.set_contribution("crate", box((1.0, 0.5, 0.7), (0.2, 0.2, 0.1), "crate"))
+    assert where(sim) == pytest.approx(fell, abs=KEPT)
+    assert "overlapping its spawn pose" in caplog.text
+
+
+# an idle belt under the cup's spawn, and a shelf just above it that comes later
+BELT = ((1, 0, 0), (1.0, 0.5, 0.3), (0.3, 0.3, 0.01))
+SHELF = box((1.0, 0.5, 0.749), (0.25, 0.3, 0.001), "shelf")
+
+
+def test_landing_on_something_that_moves_is_only_falling(sim):
+    configure(sim, CUP)
+    sim.set_contribution("pusher", pusher(*BELT))
+    sim.advance(1.0)
+    assert where(sim)[2] == pytest.approx(0.34, abs=0.005)  # on the belt
+    sim.set_contribution("shelf", SHELF)
+    sim.advance(0.5)
+    assert on_cabinet(sim)
+
+
+def test_a_belt_that_moves_a_landed_prop_moves_it(sim):
+    configure(sim, CUP)
+    sim.set_contribution("pusher", pusher(*BELT))
+    sim.advance(1.0)
+    drive(sim, 0.1)
+    moved = where(sim)
+    assert moved[0] > 1.05  # carried most of the way; it slips a little
+    sim.set_contribution("shelf", SHELF)
+    assert where(sim) == pytest.approx(moved, abs=KEPT)

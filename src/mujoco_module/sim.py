@@ -121,6 +121,10 @@ GRIPPER_ASSETS: dict[str, dict[str, Any]] = {
 
 MAX_SUBSTEPS = 50
 MAX_FALL_POSES = 256
+# a prop is at rest below these speeds; a touch moves it above them
+REST_MPS, REST_RADPS = 0.01, 0.1
+SETTLE_S = 0.1  # at rest this long: it has landed, and touches count from now on
+SPAWN_OVERLAP_M = 0.002  # deeper than this into something at its spawn pose: not respawned
 SLIP_THRESHOLD_S = 0.1
 RTF_WINDOW_S = 2.0
 # Held while geom groups are rewritten (a ray cast hiding its sensor's parent,
@@ -495,9 +499,10 @@ def _blocked_at(
     joint: str,
     index: int,
     poses: Sequence[Sequence[float]],
-) -> int:
-    """The first of poses (qpos) where the prop touches anything but a prop;
-    len(poses) if none. Moves the prop in data."""
+) -> tuple[int, float]:
+    """The first of poses (qpos) where the prop touches anything but a prop,
+    and how deep it is into it there (m); (len(poses), 0) if none. Moves the
+    prop in data."""
     qpos = model.joint(joint).qposadr[0]
     for at, pose in enumerate(poses):
         data.qpos[qpos : qpos + 7] = pose
@@ -505,9 +510,10 @@ def _blocked_at(
         mujoco.mj_comPos(model, data)
         mujoco.mj_collision(model, data)
         pairs = owners[data.contact.geom]
-        if ((pairs == index).any(axis=1) & (pairs < 0).any(axis=1)).any():
-            return at
-    return len(poses)
+        hits = (pairs == index).any(axis=1) & (pairs < 0).any(axis=1)
+        if hits.any():
+            return at, max(0.0, -float(data.contact.dist[hits].min()))
+    return len(poses), 0.0
 
 
 class SimManager:
@@ -543,6 +549,11 @@ class SimManager:
         # prop has touched it since it spawned. Then two more, so that
         # indexing by owner works: _MOVING (always) and _STATIC (never).
         self._touched: np.ndarray = np.array([True, False])
+        # by prop: whether it has come to rest since it spawned (touches before
+        # that, on its way down, don't count), and for how long it has been still
+        self._settled: np.ndarray = np.zeros(0, bool)
+        self._still_s: np.ndarray = np.zeros(0)
+        self._prop_dofs: np.ndarray = np.zeros((0, 6), int)
         self.step_callbacks: dict[str, Callable[[float], None]] = {}
         self.arms: dict[str, Any] = {}  # ArmHandle by component name, for its gripper
         self.robots: dict[str, Any] = {}  # RobotHandle by component name, for its arms
@@ -841,21 +852,40 @@ class SimManager:
         return [p for p in (*self.cfg.props, *self.scene_props()) if not p.fixed]
 
     def _track_props(self) -> None:
-        """Index the new model's props; the ones the old model had stay touched."""
-        touched = {name for name, was in zip(self._prop_names, self._touched) if was}
+        """Index the new model's props; the ones the old model had keep their state."""
+        old = {
+            name: (bool(touched), bool(settled), float(still))
+            for name, touched, settled, still in zip(
+                self._prop_names, self._touched, self._settled, self._still_s
+            )
+        }
         self._prop_names = tuple(p.name for p in self._movable_props())
-        self._touched = np.array([*(name in touched for name in self._prop_names), True, False])
+        state = [old.get(name, (False, False, 0.0)) for name in self._prop_names]
+        self._touched = np.array([*(s[0] for s in state), True, False])
+        self._settled = np.array([s[1] for s in state], bool)
+        self._still_s = np.array([s[2] for s in state], float)
+        dofs = [self.model.joint(name).dofadr[0] for name in self._prop_names]
+        self._prop_dofs = np.array([range(d, d + 6) for d in dofs], int).reshape(-1, 6)
         self._geom_owners = _geom_owners(self.model, self._prop_names)
 
     def _note_touches(self) -> None:
-        """Mark the props that touch a robot, a belt, a parcel or a touched prop."""
+        """Mark the props that a robot, a belt, a parcel or a touched prop moves
+        once they have landed. A touch on the way down doesn't count: a prop
+        that falls onto a belt or brushes an arm still only fell."""
         if self._touched[:-2].all():  # also when there are none
             return
-        assert self.data is not None
+        assert self.model is not None and self.data is not None
+        velocity = self.data.qvel[self._prop_dofs]
+        moving = (np.linalg.norm(velocity[:, :3], axis=1) > REST_MPS) | (
+            np.linalg.norm(velocity[:, 3:], axis=1) > REST_RADPS
+        )
+        self._still_s = np.where(moving, 0.0, self._still_s + self.model.opt.timestep)
+        self._settled |= self._still_s >= SETTLE_S
         owners = self._geom_owners[self.data.contact.geom]
         touched = self._touched[owners]
         hit = owners[touched[:, 0] != touched[:, 1]]
-        self._touched[hit[hit >= 0]] = True
+        hit = hit[hit >= 0]
+        self._touched[hit[self._settled[hit] & moving[hit]]] = True
 
     def _respawn_fallen_props(
         self,
@@ -867,7 +897,8 @@ class SimManager:
         """Put a prop back at its spawn pose when the way it fell is blocked
         higher up than it was before this rebuild: resources arrive one at a
         time, and it would have landed there had this one come first. Only
-        untouched props: the rest are where something moved them."""
+        untouched props: the rest are where something moved them. Not into
+        something that now overlaps its spawn pose: it would be thrown out."""
         if old_model is None or old_data is None:
             return
         model, data = self.model, self.data
@@ -892,11 +923,18 @@ class SimManager:
                 scratch = mujoco.MjData(old_model), mujoco.MjData(model)
                 scratch[0].qpos[:], scratch[1].qpos[:] = old_data.qpos, data.qpos
             old_index = old_names.index(prop.name)
-            now = _blocked_at(model, scratch[1], self._geom_owners, prop.name, index, poses)
-            if now < count and now < _blocked_at(
+            now, depth = _blocked_at(model, scratch[1], self._geom_owners, prop.name, index, poses)
+            if now == count or now >= _blocked_at(
                 old_model, scratch[0], old_owners, prop.name, old_index, poses
-            ):
-                fallen.append(prop)
+            )[0]:
+                continue
+            if now == 0 and depth > SPAWN_OVERLAP_M:
+                LOGGER.warning(
+                    "prop %s fell before %.3f m of something overlapping its spawn pose was added; "
+                    "left where it is (park_props puts it back)", prop.name, depth,
+                )
+                continue
+            fallen.append(prop)
         for prop in fallen:
             LOGGER.info("prop %s fell before what holds it was added: back to its spawn pose", prop.name)
             self._spawn_prop(prop)
@@ -1014,6 +1052,8 @@ class SimManager:
             assert self.model is not None and self.data is not None
             mujoco.mj_resetData(self.model, self.data)
             self._touched[:-2] = False
+            self._settled[:] = False
+            self._still_s[:] = 0.0
             for name in self._built:
                 init = self._contributions[name].init
                 if init is not None:
@@ -1065,7 +1105,9 @@ class SimManager:
     def _spawn_prop(self, prop: Any) -> None:
         """A PropSpec or scene prop at its spawn pose, as if just added."""
         self._place_prop(prop.name, prop.position, prop.orientation_wxyz)
-        self._touched[self._prop_names.index(prop.name)] = False
+        index = self._prop_names.index(prop.name)
+        self._touched[index] = self._settled[index] = False
+        self._still_s[index] = 0.0
 
     def set_prop_pose(
         self, name: str, position: Any, orientation_wxyz: Any
