@@ -479,3 +479,50 @@ def test_position_command_reports_opening_percent(running_sim):
     closed = asyncio.run(gripper.do_command({"command": "position"}))
     assert closed["position"] == pytest.approx(0.0, abs=1.0)  # closed on nothing
     assert closed["input"] == 1.0
+
+
+def test_position_gripper_set_opening_is_proportional(sim, position_arm):
+    position_arm()
+    gripper = GripperHandle(sim, "g", "arm", {})
+    assert gripper.set_opening(50) is False  # 50 % open latches open
+    sim.advance(0.5)
+    assert gripper.jaw() == pytest.approx(0.02, abs=2e-3)
+    assert gripper.set_opening(-5) is True  # clamped to closed
+    sim.advance(0.5)
+    assert gripper.jaw() == pytest.approx(0.04, abs=1e-3)
+    gripper.set_opening(100)
+    sim.advance(0.5)
+    assert gripper.jaw() == pytest.approx(0.0, abs=1e-3)
+
+
+def test_get_and_set_commands_speak_the_so101_shorthand(running_sim):
+    import asyncio
+    import time
+
+    from mujoco_module.models.arm import MujocoArm
+    from mujoco_module.models.world import MujocoWorld
+
+    def config(name, attrs):
+        return ComponentConfig(name=name, attributes=dict_to_struct(attrs))
+
+    def settle(gripper, timeout=5.0):
+        time.sleep(0.05)  # let the command reach the sim thread
+        end = time.monotonic() + timeout
+        while asyncio.run(gripper.is_moving()):
+            assert time.monotonic() < end, "gripper still moving"
+            time.sleep(0.02)
+
+    MujocoWorld.new(config("sim-world", {"real_time": False}), {})
+    MujocoArm.new(config("arm", {"world": "sim-world", "asset": "lite6"}), {})
+    gripper = MujocoGripper.new(config("g", {"world": "sim-world", "arm": "arm"}), {})
+
+    # the Lite6's jaw is force driven: set latches it, closed below 50
+    assert asyncio.run(gripper.do_command({"set": 20.0, "wait": False})) == {"position": 20.0}
+    settle(gripper)
+    assert asyncio.run(gripper.do_command({"get": True}))["position"] == pytest.approx(0.0, abs=1.0)
+    assert asyncio.run(gripper.is_holding_something()).meta["input"] == 1.0
+
+    assert asyncio.run(gripper.do_command({"set": 150.0})) == {"position": 100.0}  # clamped
+    settle(gripper)
+    assert asyncio.run(gripper.do_command({"get": True}))["position"] == pytest.approx(100.0, abs=1.0)
+    assert asyncio.run(gripper.is_holding_something()).meta["input"] == 0.0

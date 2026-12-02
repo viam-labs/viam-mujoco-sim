@@ -218,4 +218,13 @@ class MujocoGripper(Gripper, EasyResource):
             return await asyncio.to_thread(self._h().measure)
         if command.get("command") == "position":
             return await asyncio.to_thread(self._position)
+        # devrel:so101:gripper's shorthand, which viam-labs:vla's do_command gripper speaks:
+        # {"get": true} -> {"position": 0-100}, {"set": 0-100} (100 = open). A sim write never
+        # blocks, so "wait" is accepted and ignored.
+        if "set" in command:
+            percent = min(max(float(command["set"]), 0.0), 100.0)  # type: ignore[arg-type]
+            self._closed = await asyncio.to_thread(self._h().set_opening, percent)
+            return {"position": percent}
+        if command.get("get"):
+            return {"position": (await asyncio.to_thread(self._position))["position"]}
         raise ValueError(f"unknown command: {command}")
