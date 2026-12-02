@@ -917,6 +917,8 @@ class BaseHandle:
         )
         self.drive = str(attrs.get("drive", "ideal"))
         self.swerve = base.kinematics == "swerve"
+        # ackermann: a car's limits on the differential drive (ideal bicycle model, the wheels don't steer)
+        self.min_turn_m = float(attrs["min_turning_radius_m"]) if attrs.get("kinematics") == "ackermann" else None
         self._linear_accel = float(meta.get("max_linear_accel_mps2", DEFAULT_BASE_ACCEL_MPS2))
         self._angular_accel = float(
             meta.get("max_angular_accel_rad_s2", 2 * self._linear_accel / base.track)
@@ -1233,6 +1235,8 @@ class BaseHandle:
         scale = min(1.0, self.max_linear_mps / max(math.hypot(linear_mps, lateral_mps), 1e-12))
         v, u = float(linear_mps * scale), float(lateral_mps * scale)
         w = float(np.clip(angular_rad_s, -self.max_angular_rad_s, self.max_angular_rad_s))
+        if self.min_turn_m is not None:  # a car steers at most to its turning radius: no spin in place
+            w = float(np.clip(w, -abs(v) / self.min_turn_m, abs(v) / self.min_turn_m))
 
         def apply() -> None:
             self._replace_goal("move was superseded by a new command")
@@ -1258,6 +1262,8 @@ class BaseHandle:
     def spin(self, angle_rad: float, speed_rad_s: float) -> Future:
         """Turn in place by angle_rad (positive = left); same rules as
         move_straight."""
+        if self.min_turn_m is not None:
+            raise ValueError(f"base {self.name!r}: an ackermann base cannot spin in place")
         return self._start_goal("spin", angle_rad, speed_rad_s, self.max_angular_rad_s)
 
     def _start_goal(
@@ -1890,6 +1896,8 @@ class LidarHandle:
         self.parent: str | None = attrs.get("parent")
         self.range_min_m = float(attrs.get("range_min_m", DEFAULT_LIDAR_RANGE_MIN_M))
         self.range_max_m = float(attrs.get("range_max_m", DEFAULT_LIDAR_RANGE_MAX_M))
+        self._range_noise_m = float(attrs.get("range_noise_m", 0.0))
+        self._rng = np.random.default_rng(int(attrs.get("seed", 0)))
         resolution = float(attrs.get("angular_resolution_deg", DEFAULT_LIDAR_RESOLUTION_DEG))
         count = max(1, round(360.0 / resolution))  # evenly spaced around the full circle
         theta = 2.0 * math.pi * np.arange(count) / count
@@ -1944,7 +1952,10 @@ class LidarHandle:
 
         dist = self._sim.run(cast)
         keep = (dist >= self.range_min_m) & (dist <= self.range_max_m)  # misses are -1
-        return (self._rays[keep] * dist[keep, None]).astype(np.float32)
+        hits = dist[keep]
+        if self._range_noise_m > 0:
+            hits = hits + self._rng.normal(0.0, self._range_noise_m, len(hits))
+        return (self._rays[keep] * hits[:, None]).astype(np.float32)
 
 
 CONVEYOR_PERIOD_M = 0.05  # the belt shifts back by this much; it overhangs each end by up to this
