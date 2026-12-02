@@ -4,10 +4,10 @@ planner: its file's colliding geoms, open and closed, in its Viam frame."""
 import asyncio
 import json
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
+from conftest import EXAMPLES, example_path
 from test_gripper import GRIPPER_MJCF
 from test_urdf import GRIPPER as URDF_GRIPPER
 from test_urdf import urdf_arm
@@ -231,10 +231,10 @@ def test_served_shapes_land_on_the_sim_s_pads_on_the_gantry(sim):
     assert world == pytest.approx(sim.data.geom("g/right_pad1").xpos, abs=0.002)
 
 
-@pytest.mark.parametrize("example", sorted(p.name for p in (Path(__file__).parents[1] / "examples").glob("*.json")))
+@pytest.mark.parametrize("example", sorted(p.name for p in EXAMPLES.rglob("*.json")))
 def test_example_grippers_carry_no_frame_box(example):
     """A gripper serves its own shape; a frame box would be checked as well (RDK keeps both)."""
-    cfg = json.loads((Path(__file__).parents[1] / "examples" / example).read_text())
+    cfg = json.loads(example_path(example).read_text())
     for item in cfg.get("components", []):
         if item["model"] == "viam-labs:mujoco-sim:gripper" and item["attributes"].get("asset") != "lite6_gripper":
             assert "geometry" not in item.get("frame", {}), f"{example}: {item['name']} has a frame geometry"

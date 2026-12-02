@@ -2,11 +2,11 @@
 the lidar's scan plane misses, and bumper range sensors for what appears too
 close for the planner (README, "Mobile obstacle avoidance").
 
-Usage: uv run python examples/rover_avoid.py <machine address> <api key id> <api key>
+Usage: uv run python examples/mobile-nav/rover_avoid.py <machine address> <api key id> <api key>
            [--run map|blind|depth|surprise ...]
 
-Load examples/rover-avoid.json for map, depth and surprise, then
-examples/rover-avoid-lidar.json for map and blind (each config maps first: after
+Load examples/mobile-nav/rover-avoid.json for map, depth and surprise, then
+examples/mobile-nav/rover-avoid-lidar.json for map and blind (each config maps first: after
 a config switch SLAM restores a stale pose). With no --run, it runs everything
 the loaded config supports.
 """
@@ -119,7 +119,7 @@ def check_runs(runs: list[str], depth: bool) -> str | None:
     wrong = [r for r in runs if r not in runs_for(depth)]
     if not wrong:
         return None
-    need = "examples/rover-avoid-lidar.json" if depth else "examples/rover-avoid.json"
+    need = "examples/mobile-nav/rover-avoid-lidar.json" if depth else "examples/mobile-nav/rover-avoid.json"
     return f"{', '.join(wrong)} needs {need} on the machine"
 
 

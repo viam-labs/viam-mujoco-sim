@@ -32,7 +32,7 @@ Attributes:
                         default sun), keep_default_light, headlight, skybox
                         ([[r,g,b] top, [r,g,b] bottom]), shadows, shadow_size,
                         reflections, antialias. A scene file with lights
-                        drops the default sun. See the README.
+                        drops the default sun. See docs/models/world.md.
 
 DoCommand: status, play, pause, reset, set_prop_pose, get_prop_pose,
 measure, park_props, reimport. Shapes match the viam-labs:isaac-sim world.

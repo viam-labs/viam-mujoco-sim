@@ -7,7 +7,8 @@ import importlib.util
 import json
 
 import numpy as np
-from test_parcel_sort import EXAMPLES, MODELS, component
+from conftest import example_path
+from test_parcel_sort import MODELS, component
 
 from mujoco_module.models import obstacle as obstacle_module
 from mujoco_module.models.gantry import MujocoGantry
@@ -16,14 +17,14 @@ CELL_MODELS = {**MODELS, "viam-labs:mujoco-sim:gantry": MujocoGantry}
 
 
 def load_script():
-    spec = importlib.util.spec_from_file_location("gantry_sort", EXAMPLES / "gantry_sort.py")
+    spec = importlib.util.spec_from_file_location("gantry_sort", example_path("gantry_sort.py"))
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     return script
 
 
 def test_example_validates_and_matches_the_script():
-    cfg = json.loads((EXAMPLES / "gantry-sort.json").read_text())
+    cfg = json.loads(example_path("gantry-sort.json").read_text())
     items = {item["name"]: item for item in cfg["components"]}
     for item in cfg["components"]:
         if item["model"] in CELL_MODELS:
@@ -58,7 +59,7 @@ def test_example_validates_and_matches_the_script():
 def test_direct_mode_sorts_every_block(running_sim, u_pieces, monkeypatch):
     scaled = [(np.asarray(v) * [2, 2, 1.5], f) for v, f in u_pieces]  # bin.stl at the example's scale
     monkeypatch.setattr(obstacle_module, "load_pieces", lambda label, mesh: scaled)
-    cfg = json.loads((EXAMPLES / "gantry-sort.json").read_text())
+    cfg = json.loads(example_path("gantry-sort.json").read_text())
     made = {}
     for item in cfg["components"]:
         if item["model"] in CELL_MODELS:

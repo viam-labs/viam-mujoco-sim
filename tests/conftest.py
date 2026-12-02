@@ -1,6 +1,7 @@
 import os
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +11,15 @@ if sys.platform != "darwin":
 
 from mujoco_module.meshes import load_pieces, parse_mesh
 from mujoco_module.sim import SimManager, WorldConfig
+
+EXAMPLES = Path(__file__).parents[1] / "examples"
+
+
+def example_path(name: str) -> Path:
+    """examples/<cell>/<name>: file names are unique across the cells."""
+    (path,) = EXAMPLES.rglob(name)
+    return path
+
 
 BLOCK = {
     "name": "pick_block",

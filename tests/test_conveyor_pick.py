@@ -6,15 +6,16 @@ import json
 
 from mujoco_module.handles import CONVEYOR_RAIL_M
 
-from test_parcel_sort import EXAMPLES, MODELS, component
+from conftest import example_path
+from test_parcel_sort import MODELS, component
 
 
 def test_example_validates_and_matches_the_script():
-    cfg = json.loads((EXAMPLES / "conveyor-pick.json").read_text())
+    cfg = json.loads(example_path("conveyor-pick.json").read_text())
     for item in cfg["components"]:
         if item["model"] in MODELS:
             MODELS[item["model"]].validate_config(component(item))
-    spec = importlib.util.spec_from_file_location("conveyor_pick", EXAMPLES / "conveyor_pick.py")
+    spec = importlib.util.spec_from_file_location("conveyor_pick", example_path("conveyor_pick.py"))
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     items = {item["name"]: item for item in cfg["components"]}

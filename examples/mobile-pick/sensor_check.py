@@ -1,8 +1,8 @@
 """Sensor check: runs a pick-and-carry on the Husky + UR5e cell of
-examples/husky-ur5e.json and checks the IMU and the wrist force-torque sensor
+examples/mobile-pick/husky-ur5e.json and checks the IMU and the wrist force-torque sensor
 against the physics at each step.
 
-Usage: uv run python examples/sensor_check.py <machine address> <api key id> <api key>
+Usage: uv run python examples/mobile-pick/sensor_check.py <machine address> <api key id> <api key>
 
 Take the address and an API key from the machine's CONNECT tab. The machine
 needs the cell's torso-imu, plus a wrist-ft force-torque sensor on the arm:

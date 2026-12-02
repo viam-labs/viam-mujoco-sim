@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import example_path
 from viam.proto.app.robot import ComponentConfig
 from viam.proto.common import KinematicsFileFormat, Vector3
 from viam.utils import dict_to_struct
@@ -723,9 +724,8 @@ def test_movement_sensor_serves_odometry(rover_cell):
 
 def test_car_nav_example_validates():
     import json
-    import pathlib
 
-    example = json.loads((pathlib.Path(__file__).parent.parent / "examples" / "car-nav.json").read_text())
+    example = json.loads(example_path("car-nav.json").read_text())
     (car,) = [c for c in example["components"] if c["name"] == "car"]
     MujocoBase.validate_config(config("car", car["attributes"]))
     nav = next(s for s in example["services"] if s["name"] == "nav")["attributes"]
@@ -734,10 +734,9 @@ def test_car_nav_example_validates():
 
 def test_rover_nav_example_validates():
     import json
-    import pathlib
 
     example = json.loads(
-        (pathlib.Path(__file__).parent.parent / "examples" / "rover-nav.json").read_text()
+        example_path("rover-nav.json").read_text()
     )
     (sensor,) = [c for c in example["components"] if c["name"] == "odometry"]
     deps, _ = MujocoMovementSensor.validate_config(config("odometry", sensor["attributes"]))
@@ -756,14 +755,13 @@ def test_rover_nav_example_validates():
 )
 def test_example_obstacles_validate(example):
     import json
-    import pathlib
 
     from google.protobuf.json_format import ParseDict
     from viam.proto.app.robot import Frame
 
     from mujoco_module.models.obstacle import MujocoObstacle
 
-    cfg = json.loads((pathlib.Path(__file__).parent.parent / "examples" / example).read_text())
+    cfg = json.loads(example_path(example).read_text())
     obstacles = [c for c in cfg["components"] if c["model"] == "viam-labs:mujoco-sim:obstacle"]
     assert obstacles
     world = next(c for c in cfg["components"] if c["model"] == "viam-labs:mujoco-sim:world")
@@ -787,9 +785,8 @@ def test_example_obstacles_validate(example):
 
 def test_husky_lidar_example_validates():
     import json
-    import pathlib
 
-    cfg = json.loads((pathlib.Path(__file__).parent.parent / "examples" / "husky-lidar.json").read_text())
+    cfg = json.loads(example_path("husky-lidar.json").read_text())
     models = {
         "viam-labs:mujoco-sim:base": MujocoBase,
         "viam-labs:mujoco-sim:lidar": MujocoLidar,
@@ -855,9 +852,8 @@ def test_arm_validate_accepts_mjcf_and_kinematics_url():
 @pytest.mark.parametrize("example", ["lite6-pick.json", "ur5e-pick.json", "depalletize.json"])
 def test_pick_example_arm_and_gripper_validate(example):
     import json
-    import pathlib
 
-    cfg = json.loads((pathlib.Path(__file__).parent.parent / "examples" / example).read_text())
+    cfg = json.loads(example_path(example).read_text())
     models = {"viam-labs:mujoco-sim:arm": MujocoArm, "viam-labs:mujoco-sim:gripper": MujocoGripper}
     checked = 0
     for item in cfg["components"]:
@@ -873,11 +869,10 @@ def test_pick_example_arm_and_gripper_validate(example):
 def test_depalletize_cartons_are_two_spaced_layers_on_the_pallet():
     import itertools
     import json
-    import pathlib
 
     from mujoco_module.sim import WorldConfig
 
-    cfg = json.loads((pathlib.Path(__file__).parent.parent / "examples" / "depalletize.json").read_text())
+    cfg = json.loads(example_path("depalletize.json").read_text())
     components = {c["name"]: c for c in cfg["components"]}
     props = WorldConfig.from_attrs(components["sim-world"]["attributes"]).props
     assert [p.name for p in props] == [f"carton_{i}" for i in range(1, 13)]
@@ -899,13 +894,10 @@ def test_depalletize_cartons_are_two_spaced_layers_on_the_pallet():
 def test_depalletize_script_imports_and_builds_its_world_state():
     import importlib.util
     import json
-    import pathlib
-
-    examples = pathlib.Path(__file__).parent.parent / "examples"
-    spec = importlib.util.spec_from_file_location("depalletize", examples / "depalletize.py")
+    spec = importlib.util.spec_from_file_location("depalletize", example_path("depalletize.py"))
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
-    cfg = json.loads((examples / "depalletize.json").read_text())
+    cfg = json.loads(example_path("depalletize.json").read_text())
     world = next(c for c in cfg["components"] if c["name"] == "sim-world")
     assert script.CARTONS == [p["name"] for p in world["attributes"]["props"]]
     turned = [0.7071068, 0, 0, 0.7071068]  # a quarter turn about z
@@ -922,10 +914,7 @@ def test_depalletize_script_imports_and_builds_its_world_state():
 def test_husky_ur5e_example_validates_and_matches_its_script():
     import importlib.util
     import json
-    import pathlib
-
-    examples = pathlib.Path(__file__).parent.parent / "examples"
-    cfg = json.loads((examples / "husky-ur5e.json").read_text())
+    cfg = json.loads(example_path("husky-ur5e.json").read_text())
     components = {c["name"]: c for c in cfg["components"]}
     models = {
         "viam-labs:mujoco-sim:base": MujocoBase,
@@ -948,7 +937,7 @@ def test_husky_ur5e_example_validates_and_matches_its_script():
     }
     assert components["arm"]["frame"]["translation"] == {"x": 0, "y": 250, "z": 385}  # on the top plate
 
-    spec = importlib.util.spec_from_file_location("mobile_pick", examples / "mobile_pick.py")
+    spec = importlib.util.spec_from_file_location("mobile_pick", example_path("mobile_pick.py"))
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     for name, (center, size) in script.TABLES.items():
@@ -1001,7 +990,6 @@ def test_meta_models_are_registered():
 ])
 def test_example_sensors_validate(example, model):
     import json
-    import pathlib
 
     from google.protobuf.json_format import ParseDict
     from viam.proto.app.robot import ComponentConfig
@@ -1010,7 +998,7 @@ def test_example_sensors_validate(example, model):
     from mujoco_module.models.force_torque import MujocoForceTorque
     from mujoco_module.models.imu import MujocoImu
 
-    cfg = json.loads((pathlib.Path(__file__).parent.parent / "examples" / example).read_text())
+    cfg = json.loads(example_path(example).read_text())
     (item,) = [c for c in cfg["components"] if c["model"] == model]
     component = ComponentConfig(name=item["name"], attributes=dict_to_struct(item["attributes"]))
     ParseDict(item["frame"], component.frame)

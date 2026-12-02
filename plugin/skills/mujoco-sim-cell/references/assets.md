@@ -22,7 +22,7 @@ Put them in `<scratch>/assets/<name>/`. Clone with `git clone --depth 1 https://
 
 Set `"mjcf": "<abs>/<model>/<arm>_nohand.xml"` (the model's file without a hand) and leave out `kinematics_url`: the module derives it from the MJCF. The file needs a flange site, `attachment_site` by default; set `flange_site` if it has another name. The Franka Panda needs nothing else: `franka_emika_panda/panda_nohand.xml` (checked at Menagerie commit 370c439) configures as is, takes the bundled `robotiq_2f85` and reached two test targets exactly. Record your commit. If it differs and configuring fails, check out 370c439. Menagerie's `panda.xml`, the version with its own hand, has no flange site, so it doesn't configure as is. Use `panda_nohand.xml` with the 2F-85, and record the gripper as a guess.
 
-Derived kinematics has rules: the joints from the base to the flange are the chain, one joint per body, and a hinge's `pos` must be zero. A configured `joints` list must be exactly that chain, base first. The README's "Derived kinematics" lists them. The arm collides as its own MJCF geoms (`collision` is `"mesh"`); only the planner uses the fitted boxes and capsules. Two options for a derived arm:
+Derived kinematics has rules: the joints from the base to the flange are the chain, one joint per body, and a hinge's `pos` must be zero. A configured `joints` list must be exactly that chain, base first. `docs/models/arm.md`'s "Derived kinematics" lists them. The arm collides as its own MJCF geoms (`collision` is `"mesh"`); only the planner uses the fitted boxes and capsules. Two options for a derived arm:
 - `"planning_geometry": "mesh"` gives the planner the arm's collision hulls instead. Use it when the boxes are too fat for a tight cell, or the user wants the viewer to show what MuJoCo collides.
 - `"visual_models": true` serves the arm's own visual meshes to the 3D viewer. Turn it on when the user wants to see the arm.
 
@@ -30,7 +30,7 @@ For a custom gripper, run `cell.py measure --gripper <name>` and set the gripper
 
 ### Arm from a URDF or xacro
 
-Clone the vendor repo, then run `viam xacro convert --input-file <xacro> --output-file <name>.urdf [--args k:=v]`. Never pass `--collapse-fixed-joints`. Set `"mjcf": "<abs>.urdf"`, plus `mesh_dir` and `flange_link` as the README's "Bring your own robot" shows for the UR5e. If the flange check errors, it prints the `flange_offset` to set. Planning can be slow with dense meshes.
+Clone the vendor repo, then run `viam xacro convert --input-file <xacro> --output-file <name>.urdf [--args k:=v]`. Never pass `--collapse-fixed-joints`. Set `"mjcf": "<abs>.urdf"`, plus `mesh_dir` and `flange_link` as `docs/bring-your-own-robot.md` shows for the UR5e. If the flange check errors, it prints the `flange_offset` to set. Planning can be slow with dense meshes.
 
 Every joint needs a nonzero `<limit effort>` (Nm), which sizes its servo, and some vendor files set 0 (ROS-Industrial's ABB IRB 120 does). Write a copy with efforts from the vendor's datasheet. If there isn't one, use values sized to the arm, about 100 Nm at the shoulder down to 10 at the wrist for a 3 kg-payload arm. Record them as guesses.
 
@@ -64,7 +64,7 @@ Add a `viam-labs:mujoco-sim:scene` component with `"mjcf": "<abs>.xml"`, placed 
 ## Checks, before you compose the task
 
 - **Arm:** `GetMachineStatus` is ready, and a short script (`cell.connect`, then `MotionClient.from_robot(robot, "builtin").move(...)` of the gripper) reaches a pose 30 cm in front of the arm's base, pointing down.
-  - A config error naming a body or joint means a chain rule (README, "Derived kinematics"). Fix the file's structure or set `kinematics_url`.
+  - A config error naming a body or joint means a chain rule (`docs/models/arm.md`, "Derived kinematics"). Fix the file's structure or set `kinematics_url`.
   - A frame check error from derived kinematics means a module bug: set `kinematics_url` and tell the user.
 - **Gripper:** `measure` returns sane numbers (a gap of 20 to 150 mm), and a test block lifts with `cell.py pick`.
 - **Object:** `cell.py check` reports it at rest at its spawn pose, and `measure` shows it fits the gripper.

@@ -1,7 +1,7 @@
-"""Parcel sorting: weigh the parcels examples/parcel-sort.json feeds onto the
+"""Parcel sorting: weigh the parcels examples/parcel-sort/parcel-sort.json feeds onto the
 belt and drop each in the light or heavy bin, with the UR5e and its ePick.
 
-Usage: uv run python examples/parcel_sort.py <machine address> <api key id> <api key> [parcels]
+Usage: uv run python examples/parcel-sort/parcel_sort.py <machine address> <api key id> <api key> [parcels]
 
 Take the address and an API key from the machine's CONNECT tab. Sorts 10
 parcels unless told otherwise.

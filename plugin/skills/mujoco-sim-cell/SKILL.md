@@ -5,7 +5,7 @@ description: Build a working simulated robot cell on Viam with the viam-labs:muj
 
 # Build a mujoco-sim cell from a prompt
 
-MODULE_VERSION: 0.22.1
+MODULE_VERSION: 0.23.0
 
 Every config you write uses this registry module, pinned:
 
@@ -15,7 +15,7 @@ Every config you write uses this registry module, pinned:
 
 Every template and doc you read comes from the same tag:
 `https://raw.githubusercontent.com/viam-labs/viam-mujoco-sim/<MODULE_VERSION>/<path>`.
-The README at that tag documents every model's attributes and DoCommands.
+`docs/models/<model>.md` at that tag documents a model's attributes and DoCommands (for example `docs/models/arm.md`), and `README.md` lists the models and the things to know.
 
 `cell.py` below means `uv run <this skill's directory>/scripts/cell.py`. Run `--help` for its usage. `check` and `pick` assume the world is named `sim-world`; pass `--world <name>` otherwise.
 
@@ -53,19 +53,19 @@ Fetch the closest example config and edit it:
 
 | Example (`examples/…`) | What it is | Task script |
 |---|---|---|
-| `lite6-pick.json` | Lite6 and its gripper, a block, a bin mesh | none; use `cell.py pick` |
-| `ur5e-pick.json` | UR5e + 2F-85, table, bin, wrist force-torque | none; use `cell.py pick` |
-| `scene-pick.json` | Lite6 at an MJCF workbench scene | none |
-| `vision-pick.json` / `vision-pick-suction.json` | UR5e, wrist camera, vision services, three bins | `vision_pick.py` |
-| `gantry-sort.json` | XYZ gantry + ePick sorting into two bins | `gantry_sort.py` |
-| `conveyor-pick.json` | UR5e + ePick picking off a running belt | `conveyor_pick.py` |
-| `parcel-sort.json` | belt, spawner, photo-eye, scale, two bins | `parcel_sort.py` |
-| `depalletize.json` | UR5e + ePick de-palletizing to a conveyor | `depalletize.py` |
-| `rail-tending.json` | UR5e on a floor rail tending two machines | `rail_tending.py` |
-| `husky-ur5e.json` | UR5e on a Husky between two tables | `mobile_pick.py` |
-| `aloha-handover.json` | ALOHA bimanual handover | `aloha_handover.py` |
-| `tiago-pick.json` | TIAGo++ table-to-shelf | `tiago_pick.py` |
-| `rover-lidar.json`, `rover-nav.json`, `rover-avoid.json` | Viam Rover in a walled pen: LIDAR, nav, avoidance | `rover_avoid.py` |
+| `pick/lite6-pick.json` | Lite6 and its gripper, a block, a bin mesh | none; use `cell.py pick` |
+| `pick/ur5e-pick.json` | UR5e + 2F-85, table, bin, wrist force-torque | none; use `cell.py pick` |
+| `pick/scene-pick.json` | Lite6 at an MJCF workbench scene | none |
+| `vision-pick/vision-pick.json` / `vision-pick/vision-pick-suction.json` | UR5e, wrist camera, vision services, three bins | `vision-pick/vision_pick.py` |
+| `gantry-sort/gantry-sort.json` | XYZ gantry + ePick sorting into two bins | `gantry-sort/gantry_sort.py` |
+| `conveyor-pick/conveyor-pick.json` | UR5e + ePick picking off a running belt | `conveyor-pick/conveyor_pick.py` |
+| `parcel-sort/parcel-sort.json` | belt, spawner, photo-eye, scale, two bins | `parcel-sort/parcel_sort.py` |
+| `depalletize/depalletize.json` | UR5e + ePick de-palletizing to a conveyor | `depalletize/depalletize.py` |
+| `rail-tending/rail-tending.json` | UR5e on a floor rail tending two machines | `rail-tending/rail_tending.py` |
+| `mobile-pick/husky-ur5e.json` | UR5e on a Husky between two tables | `mobile-pick/mobile_pick.py` |
+| `aloha-handover/aloha-handover.json` | ALOHA bimanual handover | `aloha-handover/aloha_handover.py` |
+| `tiago-pick/tiago-pick.json` | TIAGo++ table-to-shelf | `tiago-pick/tiago_pick.py` |
+| `mobile-nav/rover-lidar.json`, `mobile-nav/rover-nav.json`, `mobile-nav/rover-avoid.json` | Viam Rover in a walled pen: LIDAR, nav, avoidance | `mobile-nav/rover_avoid.py` |
 
 Rules:
 - **Replace the example's `local` module entry** with the registry entry above. Keep any other registry modules it lists.
@@ -74,7 +74,7 @@ Rules:
 - **Props are invisible to the motion planner,** fixed or not. Every table, wall or bin the arm must avoid is an `obstacle` component. `cell.py pick` handles the prop being picked.
 - **Always add an `overview` camera.** It is a `viam-labs:mujoco-sim:camera` on the world, about 1 m out and 0.7 m up from the work area, with `target` at the work area's center, 1280×720. It's how you see the cell.
 - A gripper's frame `translation.z` is its TCP (fingertip center). Keep the example's value.
-- Every gripper serves its own collision shape to the planner, the Lite6's own included: don't add a box `geometry` to a gripper's frame (it adds to the served shape). Check the README's gripper section.
+- Every gripper serves its own collision shape to the planner, the Lite6's own included: don't add a box `geometry` to a gripper's frame (it adds to the served shape). Check `docs/models/gripper.md`.
 
 ### Geometry reference
 

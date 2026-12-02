@@ -3,6 +3,7 @@ import json
 import math
 
 import pytest
+from conftest import example_path
 from viam.proto.app.robot import ComponentConfig, Frame, Orientation, Translation
 from viam.utils import dict_to_struct
 
@@ -85,11 +86,10 @@ def test_robot_model(running_sim):
 
 
 def test_the_example_validates():
-    import pathlib
 
     from mujoco_module.models.gripper import MujocoGripper
 
-    cfg = json.loads((pathlib.Path(__file__).parent.parent / "examples" / "aloha-handover.json").read_text())
+    cfg = json.loads(example_path("aloha-handover.json").read_text())
     models = {"robot": MujocoRobot, "arm": MujocoArm, "gripper": MujocoGripper}
     checked = []
     for item in cfg["components"]:

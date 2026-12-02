@@ -15,7 +15,7 @@ Attributes:
   mjcf (string)            - your own .xml robot file (path, assets-relative); one of asset, mjcf
   home_keyframe (string)   - the keyframe for undriven joints (default: the file's first)
   actuators (object)       - {"model": "bam", ...}: BAM servo physics for the matching actuators
-                             (motor, bam_model, kp_fw, vin, vin_drop_gain, vin_min, joints); see README
+                             (motor, bam_model, kp_fw, vin, vin_drop_gain, vin_min, joints); see docs/models/robot.md
 """
 
 import asyncio
