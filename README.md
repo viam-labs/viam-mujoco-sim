@@ -18,7 +18,7 @@ as well as on Linux. Cameras render offscreen with OpenGL: CGL on macOS, EGL
 | Model | API | What it does |
 |---|---|---|
 | [`viam-labs:mujoco-sim:world`](docs/models/world.md) | `generic` | Owns the scene, props and step loop. Configure exactly one. |
-| [`viam-labs:mujoco-sim:arm`](docs/models/arm.md) | `arm` | A UFactory Lite6, a UR5e, or your own MJCF or URDF arm, placed by its frame on the world or a base, with joint control. |
+| [`viam-labs:mujoco-sim:arm`](docs/models/arm.md) | `arm` | A UFactory Lite6, a UR5e, an SO-101, or your own MJCF or URDF arm, placed by its frame on the world or a base, with joint control. |
 | [`viam-labs:mujoco-sim:gripper`](docs/models/gripper.md) | `gripper` | The Lite6's gripper, a Robotiq 2F-85 or ePick, or your own MJCF or URDF gripper, on an arm or a gantry. |
 | [`viam-labs:mujoco-sim:gantry`](docs/models/gantry.md) | `gantry` | An XYZ Cartesian gantry generated from its travel, planned by the motion service like an arm. |
 | [`viam-labs:mujoco-sim:rail`](docs/models/rail.md) | `gantry` | A one-axis floor rail an arm stands on and rides (a 7th axis), planned with the arm by the motion service. |
@@ -139,7 +139,8 @@ server, which signs you in to Viam the first time.
 - **Kinematics are vendored.** `GetKinematics` serves the bundled arm's file
   (`assets/ufactory_lite6/lite6_kinematics.json` from
   viam-ufactory-xarm@73551eac, `assets/universal_robots_ur5e/ur5e_kinematics.json`
-  from universal-robots@3baa567d). The `kinematics_url` attribute overrides it.
+  from universal-robots@3baa567d, `assets/robotstudio_so101/so101_kinematics.json`
+  from viam-devrel/so-101@e571ed96). The `kinematics_url` attribute overrides it.
 - **One-actuator grippers only.** A gripper is driven by one actuator (a jaw,
   or a suction cup's `<adhesion>`); grippers with more than one aren't supported.
 
@@ -166,10 +167,10 @@ make lint
 Tests run real MuJoCo; there is no mock backend. Tests use OSMesa on Linux
 (`apt install libosmesa6`); macOS uses CGL.
 
-The Lite6, UR5e and 2F-85 models are vendored from
+The Lite6, UR5e, SO-101 and 2F-85 models are vendored from
 [mujoco_menagerie](https://github.com/google-deepmind/mujoco_menagerie)
 (`assets/ufactory_lite6` and `assets/universal_robots_ur5e`, BSD-3-Clause;
-`assets/robotiq_2f85`, BSD-2-Clause). See `NOTICE`.
+`assets/robotstudio_so101`, Apache-2.0; `assets/robotiq_2f85`, BSD-2-Clause). See `NOTICE`.
 
 To release, push a plain-semver tag such as `0.1.1`; the deploy workflow builds
 and publishes it. Before tagging, bump `MODULE_VERSION` in
