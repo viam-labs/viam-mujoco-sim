@@ -1625,6 +1625,18 @@ class GripperHandle:
     def close_jaws(self) -> None:
         self._set(self._command(self._closed))
 
+    def set_opening(self, percent: float) -> bool:
+        """Drive the jaw to an opening, 0 (closed) to 100 (open); returns the latch, closed below 50.
+        Position: proportional, linear in ctrl (approximate for tendon/coupled grippers).
+        Force and suction can't hold an opening, so they latch open or closed at 50."""
+        percent = min(max(float(percent), 0.0), 100.0)
+        closed = percent < 50.0
+        if self._position:
+            self._set(self._open + (1.0 - percent / 100.0) * (self._closed - self._open))
+        else:
+            self._set(self._command(self._closed if closed else self._open))
+        return closed
+
     def stop(self) -> None:
         """Force: no force. Position: hold the jaw where it is. Suction: keep
         the vacuum, so a held object stays held."""
