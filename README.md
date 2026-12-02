@@ -91,7 +91,12 @@ server, which signs you in to Viam the first time.
   `get_prop_pose`, as `parcel_sort.py` and `depalletize.py` do.
 - **Fixed props and obstacles never move.** `set_prop_pose` and `park_props`
   reject them, and `reset` leaves them where they are. Non-fixed props keep
-  their pose across world edits; use `park_props` or `reset`.
+  their pose across world edits; use `park_props` or `reset`. One exception:
+  a prop that only fell, with nothing pushing, carrying or placing it since it
+  landed, goes back to its spawn pose when a resource added later (a scene, an
+  obstacle, a conveyor) would have caught it. So props may rest on surfaces that
+  viam-server builds after the world. It stays put, with a warning, if the new
+  resource overlaps its spawn pose.
 - **No cylinder obstacles yet.** Viam's geometry API has no cylinder ([viamrobotics/api#894](https://github.com/viamrobotics/api/pull/894)), so use a capsule or box for a round post. Cylinder props work and appear in the scene viewer as meshes.
 - **First load of a mesh is slow.** CoACD can take seconds to minutes on a dense mesh, and the whole module is unresponsive meanwhile. viam-server gives a resource about a minute (`VIAM_RESOURCE_CONFIGURATION_TIMEOUT`). If a mesh obstacle times out, RDK builds its frame without geometry and **the planner plans straight through it** until the next reconfigure. Decimate heavy CAD first (a few thousand triangles is plenty) or raise the timeout. The result is cached in the module's data dir, so restart once the log says "decomposed … into N convex pieces".
 - **Mesh obstacles are missing from the `FrameSystemConfig` API.** RDK can't serialize a model built from geometries, so that call leaves them out (it blanks the part). The planner and the 3D scene viewer still see them (checked on viam-server v1.15).
