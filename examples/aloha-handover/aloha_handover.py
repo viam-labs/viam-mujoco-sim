@@ -1,9 +1,9 @@
-"""ALOHA handover: in examples/aloha-handover.json, the left arm picks up the
+"""ALOHA handover: in examples/aloha-handover/aloha-handover.json, the left arm picks up the
 block and sets it down in the middle of the table; the right arm picks it up
 from there and sets it down on its own side. Both arms are limbs of one robot
 file (viam-labs:mujoco-sim:robot) and plan with the builtin motion service.
 
-Usage: uv run python examples/aloha_handover.py <machine address> <api key id> <api key>
+Usage: uv run python examples/aloha-handover/aloha_handover.py <machine address> <api key id> <api key>
 
 Take the address and an API key from the machine's CONNECT tab. Poses are in
 the world frame, mm; the grippers point straight down (each arm's end effector

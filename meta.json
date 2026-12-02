@@ -9,127 +9,127 @@
       "model": "viam-labs:mujoco-sim:world",
       "api": "rdk:component:generic",
       "short_description": "Owns the MuJoCo scene, props and step loop",
-      "markdown_link": "README.md#model-viam-labsmujoco-simworld"
+      "markdown_link": "docs/models/world.md"
     },
     {
       "model": "viam-labs:mujoco-sim:arm",
       "api": "rdk:component:arm",
       "short_description": "A simulated arm: UFactory Lite6, UR5e, or your own MJCF or URDF",
-      "markdown_link": "README.md#model-viam-labsmujoco-simarm"
+      "markdown_link": "docs/models/arm.md"
     },
     {
       "model": "viam-labs:mujoco-sim:gantry",
       "api": "rdk:component:gantry",
       "short_description": "An XYZ Cartesian gantry, generated from its travel, that the motion service plans like an arm",
-      "markdown_link": "README.md#model-viam-labsmujoco-simgantry"
+      "markdown_link": "docs/models/gantry.md"
     },
     {
       "model": "viam-labs:mujoco-sim:rail",
       "api": "rdk:component:gantry",
       "short_description": "A one-axis floor rail an arm stands on, a 7th axis",
-      "markdown_link": "README.md#model-viam-labsmujoco-simrail"
+      "markdown_link": "docs/models/rail.md"
     },
     {
       "model": "viam-labs:mujoco-sim:gripper",
       "api": "rdk:component:gripper",
       "short_description": "A gripper on a mujoco-sim arm or gantry: the Lite6's, a Robotiq 2F-85 or ePick, or your own",
-      "markdown_link": "README.md#model-viam-labsmujoco-simgripper"
+      "markdown_link": "docs/models/gripper.md"
     },
     {
       "model": "viam-labs:mujoco-sim:camera",
       "api": "rdk:component:camera",
       "short_description": "An RGB-D camera on the world or an arm's end effector",
-      "markdown_link": "README.md#model-viam-labsmujoco-simcamera"
+      "markdown_link": "docs/models/camera.md"
     },
     {
       "model": "viam-labs:mujoco-sim:base",
       "api": "rdk:component:base",
       "short_description": "A Viam Rover, a Clearpath Husky, or your own MJCF or URDF base",
-      "markdown_link": "README.md#model-viam-labsmujoco-simbase"
+      "markdown_link": "docs/models/base.md"
     },
     {
       "model": "viam-labs:mujoco-sim:lidar",
       "api": "rdk:component:camera",
       "short_description": "A 2D or 3D LIDAR that serves point clouds",
-      "markdown_link": "README.md#model-viam-labsmujoco-simlidar"
+      "markdown_link": "docs/models/lidar.md"
     },
     {
       "model": "viam-labs:mujoco-sim:imu",
       "api": "rdk:component:movement_sensor",
       "short_description": "An IMU: orientation, angular velocity and acceleration, with optional noise",
-      "markdown_link": "README.md#model-viam-labsmujoco-simimu"
+      "markdown_link": "docs/models/imu.md"
     },
     {
       "model": "viam-labs:mujoco-sim:force_torque",
       "api": "rdk:component:sensor",
       "short_description": "A wrist force-torque sensor at an arm's flange, with optional noise",
-      "markdown_link": "README.md#model-viam-labsmujoco-simforce_torque"
+      "markdown_link": "docs/models/force_torque.md"
     },
     {
       "model": "viam-labs:mujoco-sim:movement_sensor",
       "api": "rdk:component:movement_sensor",
       "short_description": "Wheel odometry for a mujoco-sim base, with optional drift",
-      "markdown_link": "README.md#model-viam-labsmujoco-simmovement_sensor"
+      "markdown_link": "docs/models/movement_sensor.md"
     },
     {
       "model": "viam-labs:mujoco-sim:obstacle",
       "api": "rdk:component:generic",
       "short_description": "Fixed geometry (box, sphere, capsule or mesh) shared by MuJoCo and the motion planner",
-      "markdown_link": "README.md#model-viam-labsmujoco-simobstacle"
+      "markdown_link": "docs/models/obstacle.md"
     },
     {
       "model": "viam-labs:mujoco-sim:robot",
       "api": "rdk:component:generic",
       "short_description": "A robot file with several limbs (ALOHA, a torso with arms), each limb a mujoco-sim arm",
-      "markdown_link": "README.md#model-viam-labsmujoco-simrobot"
+      "markdown_link": "docs/models/robot.md"
     },
     {
       "model": "viam-labs:mujoco-sim:scene",
       "api": "rdk:component:generic",
       "short_description": "An MJCF scene file placed by its frame: simulated, planned against, its free bodies movable as props",
-      "markdown_link": "README.md#model-viam-labsmujoco-simscene"
+      "markdown_link": "docs/models/scene.md"
     },
     {
       "model": "viam-labs:mujoco-sim:world_state",
       "api": "rdk:service:world_state_store",
       "short_description": "Streams movable props and parcels to the 3D scene viewer",
-      "markdown_link": "README.md#model-viam-labsmujoco-simworld_state"
+      "markdown_link": "docs/models/world_state.md"
     },
     {
       "model": "viam-labs:mujoco-sim:conveyor",
       "api": "rdk:component:motor",
       "short_description": "A belt conveyor that carries parcels by friction",
-      "markdown_link": "README.md#model-viam-labsmujoco-simconveyor"
+      "markdown_link": "docs/models/conveyor.md"
     },
     {
       "model": "viam-labs:mujoco-sim:spawner",
       "api": "rdk:component:sensor",
       "short_description": "Feeds box parcels of random classes onto a conveyor; box-detect compatible",
-      "markdown_link": "README.md#model-viam-labsmujoco-simspawner"
+      "markdown_link": "docs/models/spawner.md"
     },
     {
       "model": "viam-labs:mujoco-sim:photo_eye",
       "api": "rdk:component:sensor",
       "short_description": "A through-beam photo-eye that counts what passes",
-      "markdown_link": "README.md#model-viam-labsmujoco-simphoto_eye"
+      "markdown_link": "docs/models/photo_eye.md"
     },
     {
       "model": "viam-labs:mujoco-sim:range_sensor",
       "api": "rdk:component:sensor",
       "short_description": "An ultrasonic or time-of-flight range sensor: the nearest hit in a cone",
-      "markdown_link": "README.md#model-viam-labsmujoco-simrange_sensor"
+      "markdown_link": "docs/models/range_sensor.md"
     },
     {
       "model": "viam-labs:mujoco-sim:scale",
       "api": "rdk:component:sensor",
       "short_description": "A platform scale",
-      "markdown_link": "README.md#model-viam-labsmujoco-simscale"
+      "markdown_link": "docs/models/scale.md"
     },
     {
       "model": "viam-labs:mujoco-sim:sensor",
       "api": "rdk:component:sensor",
       "short_description": "The sensors an MJCF file declares (touch, joint, frame, force...) as readings",
-      "markdown_link": "README.md#model-viam-labsmujoco-simsensor"
+      "markdown_link": "docs/models/sensor.md"
     }
   ],
   "entrypoint": "run.sh",

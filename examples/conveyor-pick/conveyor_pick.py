@@ -1,8 +1,8 @@
-"""Conveyor pick: pick a parcel off the moving belt of examples/conveyor-pick.json
+"""Conveyor pick: pick a parcel off the moving belt of examples/conveyor-pick/conveyor-pick.json
 by suction, three ways, to compare how Viam's motion APIs keep up with a moving
 target.
 
-Usage: uv run python examples/conveyor_pick.py <machine address> <api key id> <api key>
+Usage: uv run python examples/conveyor-pick/conveyor_pick.py <machine address> <api key id> <api key>
            <teleop|stream|move> [--belt POWER] [--lookahead S] [--csv OUT]
 
 Take the address and an API key from the machine's CONNECT tab. The belt runs
@@ -102,10 +102,10 @@ class Stream:
 
     def __init__(self, robot: RobotClient) -> None:
         # the module's kinematics parser and forward kinematics, from this checkout
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
         from mujoco_module import robots
 
-        path = Path(__file__).resolve().parents[1] / "assets/universal_robots_ur5e/ur5e_kinematics.json"
+        path = Path(__file__).resolve().parents[2] / "assets/universal_robots_ur5e/ur5e_kinematics.json"
         self.kin = robots.parse_kinematics(path.read_bytes(), False, "ur5e")
         self.arm, self.motion = Arm.from_robot(robot, ARM), MotionClient.from_robot(robot, MOTION)
         self.misses = 0

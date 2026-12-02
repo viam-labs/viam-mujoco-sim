@@ -6,7 +6,6 @@ import importlib.util
 import json
 import logging
 import math
-from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -28,8 +27,7 @@ from mujoco_module.models.world import MujocoWorld
 from mujoco_module.handles import CONVEYOR_RAIL_M, ArmHandle, ConveyorHandle, GripperHandle, JointTrajectoryPoint
 from mujoco_module.models.arm import _densify
 from mujoco_module.sim import WorldConfig
-
-EXAMPLES = Path(__file__).parents[1] / "examples"
+from conftest import example_path
 MODELS = {
     "viam-labs:mujoco-sim:world": MujocoWorld,
     "viam-labs:mujoco-sim:obstacle": MujocoObstacle,
@@ -44,7 +42,7 @@ TOOL_M = 0.13  # the gripper frame past the arm's end frame
 
 
 def load_script():
-    spec = importlib.util.spec_from_file_location("parcel_sort", EXAMPLES / "parcel_sort.py")
+    spec = importlib.util.spec_from_file_location("parcel_sort", example_path("parcel_sort.py"))
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     return script
@@ -65,7 +63,7 @@ def component(item: dict) -> ComponentConfig:
 
 
 def test_example_validates_and_matches_the_script():
-    cfg = json.loads((EXAMPLES / "parcel-sort.json").read_text())
+    cfg = json.loads(example_path("parcel-sort.json").read_text())
     for item in cfg["components"]:
         if item["model"] in MODELS:
             MODELS[item["model"]].validate_config(component(item))
@@ -89,7 +87,7 @@ def test_the_frame_boxes_match_the_shapes_the_module_builds(running_sim, caplog)
     the belt and the scale only through these frame boxes."""
     from mujoco_module.models.utils import frame_box
 
-    cfg = json.loads((EXAMPLES / "parcel-sort.json").read_text())
+    cfg = json.loads(example_path("parcel-sort.json").read_text())
     items = {item["name"]: item for item in cfg["components"]}
     world = items["sim-world"]
     MujocoWorld.new(component({**world, "attributes": {**world["attributes"], "real_time": False}}), {})
@@ -163,7 +161,7 @@ def test_the_script_sorts_parcels_end_to_end(running_sim, u_pieces, monkeypatch)
     # bin.stl at the example's scale, without decomposing it again
     scaled = [(np.asarray(v) * [4, 4, 2.5], f) for v, f in u_pieces]
     monkeypatch.setattr(obstacle_module, "load_pieces", lambda label, mesh: scaled)
-    cfg = json.loads((EXAMPLES / "parcel-sort.json").read_text())
+    cfg = json.loads(example_path("parcel-sort.json").read_text())
     made = {}
     for item in cfg["components"]:
         if item["model"] in MODELS:
@@ -199,7 +197,7 @@ def test_the_epick_carries_the_heaviest_parcel_level(sim):
     """A large parcel at the class's top size and mass stays flat on the cup
     through the lift and the swing to the scale. Peeled onto one rim contact,
     it swung 30-40 degrees, landed corner first on the scale and stalled the arm."""
-    cfg = json.loads((EXAMPLES / "parcel-sort.json").read_text())
+    cfg = json.loads(example_path("parcel-sort.json").read_text())
     attrs = {item["name"]: item["attributes"] for item in cfg["components"]}
     arm_attrs = attrs["pick-arm"]
     (large,) = [c for c in attrs["feed"]["classes"] if c["name"] == "large"]
@@ -247,7 +245,7 @@ def test_the_planner_sees_the_rail_the_upper_arm_stalled_on(sim):
     limit. Every point where the arm touches the cell must be inside
     something the planner was given."""
     script = load_script()
-    cfg = json.loads((EXAMPLES / "parcel-sort.json").read_text())
+    cfg = json.loads(example_path("parcel-sort.json").read_text())
     items = {item["name"]: item for item in cfg["components"]}
     belt = items["belt"]
     ConveyorHandle(sim, "belt", {**belt["attributes"], "position": [v / 1000 for v in belt["frame"]["translation"].values()]})

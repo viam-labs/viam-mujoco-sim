@@ -7,6 +7,9 @@ __pycache__/
 module.tar.gz
 # see Makefile for explanation
 run.sh
-docs/
+# specs and plans stay local; the model docs and guides are published
+docs/*
+!docs/models/
+!docs/bring-your-own-robot.md
 # MuJoCo writes warnings here, in the working directory
 MUJOCO_LOG.TXT

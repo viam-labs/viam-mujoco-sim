@@ -5,9 +5,9 @@ import json
 import math
 
 import pytest
-from test_parcel_sort import EXAMPLES
+from conftest import example_path
 
-CELL = json.loads((EXAMPLES / "rail-tending.json").read_text())
+CELL = json.loads(example_path("rail-tending.json").read_text())
 REACH_MM = 850 + 150  # a UR5e's reach plus a margin
 
 
@@ -63,7 +63,7 @@ def test_machine_walls_clear_the_fingers():
 
 
 def load_script():
-    spec = importlib.util.spec_from_file_location("rail_tending", EXAMPLES / "rail_tending.py")
+    spec = importlib.util.spec_from_file_location("rail_tending", example_path("rail_tending.py"))
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     return script

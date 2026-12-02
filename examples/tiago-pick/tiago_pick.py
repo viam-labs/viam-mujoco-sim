@@ -1,8 +1,8 @@
-"""TIAGo pick: the TIAGo++ of examples/tiago-pick.json drives to the low
+"""TIAGo pick: the TIAGo++ of examples/tiago-pick/tiago-pick.json drives to the low
 table, looks at it with its head camera, picks the block up with its left
 gripper, drives to the shelf and puts the block on it, in one client session.
 
-Usage: uv run python examples/tiago_pick.py <machine address> <api key id> <api key>
+Usage: uv run python examples/tiago-pick/tiago_pick.py <machine address> <api key id> <api key>
 
 Take the address and an API key from the machine's CONNECT tab.
 

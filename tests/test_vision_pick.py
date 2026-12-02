@@ -10,7 +10,8 @@ import math
 import mujoco
 import numpy as np
 import pytest
-from test_parcel_sort import EXAMPLES, MODELS, component
+from conftest import example_path
+from test_parcel_sort import MODELS, component
 from viam.components.arm import JointPositions
 from viam.proto.common import Pose, PoseInFrame
 from viam.spatialmath import EulerAngles, OrientationVector, Quaternion
@@ -22,7 +23,7 @@ CELL_MODELS = {**MODELS, "viam-labs:mujoco-sim:camera": MujocoCamera}
 
 
 def load_script():
-    spec = importlib.util.spec_from_file_location("vision_pick", EXAMPLES / "vision_pick.py")
+    spec = importlib.util.spec_from_file_location("vision_pick", example_path("vision_pick.py"))
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     return script
@@ -62,7 +63,7 @@ def parse_pcd(data: bytes) -> np.ndarray:
 
 @pytest.mark.parametrize("name", ["vision-pick.json", "vision-pick-suction.json"])
 def test_example_validates_and_matches_the_script(name):
-    cfg = json.loads((EXAMPLES / name).read_text())
+    cfg = json.loads(example_path(name).read_text())
     items = {item["name"]: item for item in cfg["components"]}
     for item in cfg["components"]:
         if item["model"] in CELL_MODELS:
@@ -432,7 +433,7 @@ class FakeTracker:
 
 
 def make_cell(running_sim, mode, name="vision-pick.json"):
-    cfg = json.loads((EXAMPLES / name).read_text())
+    cfg = json.loads(example_path(name).read_text())
     items = {item["name"]: item for item in cfg["components"]}
     made = {}
     for item in cfg["components"]:
@@ -504,7 +505,7 @@ def test_the_script_sorts_every_block(running_sim, name, mode):
     assert len(geometries) == len(script.BLOCKS) - 1
     assert all(g.HasField("box") and g.label.startswith("object-") for g in geometries)
     assert len({g.label for g in geometries}) == len(geometries)
-    world = next(c for c in json.loads((EXAMPLES / name).read_text())["components"] if c["name"] == script.WORLD)
+    world = next(c for c in json.loads(example_path(name).read_text())["components"] if c["name"] == script.WORLD)
     blocks = [[v * 1000 for v in prop["position"]] for prop in world["attributes"]["props"]]  # where they started
     for g in geometries:
         assert min(math.dist((g.center.x, g.center.y), b[:2]) for b in blocks) < 15

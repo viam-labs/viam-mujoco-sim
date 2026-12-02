@@ -3,9 +3,9 @@ parts table through machine A, then machine B, to an outfeed, keeping both
 machines busy. Every move is one motion.move of the gripper; RDK plans the
 rail and the arm together (README, "Machine tending on a rail").
 
-Usage: uv run python examples/rail_tending.py <machine address> <api key id> <api key> [--parts N]
+Usage: uv run python examples/rail-tending/rail_tending.py <machine address> <api key id> <api key> [--parts N]
 
-Load examples/rail-tending.json on the machine.
+Load examples/rail-tending/rail-tending.json on the machine.
 """
 
 import argparse

@@ -1,10 +1,10 @@
 import asyncio
 import json
-import pathlib
 import types
 
 import mujoco
 import pytest
+from conftest import example_path
 from viam.proto.app.robot import ComponentConfig
 from viam.utils import dict_to_struct
 
@@ -207,7 +207,7 @@ def test_bundled_workbench_sensors(sim):
 
 
 def test_scene_pick_reads_the_workbench_sensors():
-    cfg = json.loads((pathlib.Path(__file__).parent.parent / "examples" / "scene-pick.json").read_text())
+    cfg = json.loads(example_path("scene-pick.json").read_text())
     sensor = next(c for c in cfg["components"] if c["name"] == "bench-sensors")
     assert sensor["model"] == "viam-labs:mujoco-sim:sensor"
     assert sensor["api"] == "rdk:component:sensor"

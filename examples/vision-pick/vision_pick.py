@@ -1,10 +1,10 @@
 """Vision pick: a UR5e with a gripper and a wrist camera finds the blocks of
-examples/vision-pick.json (a Robotiq 2F-85) or examples/vision-pick-suction.json
+examples/vision-pick/vision-pick.json (a Robotiq 2F-85) or examples/vision-pick/vision-pick-suction.json
 (the same cell with a Robotiq ePick) through a Viam vision service and a
 viam-labs:grasp-pose tracker, and picks them into bins, so two perception
 pipelines can be compared.
 
-Usage: uv run python examples/vision_pick.py <machine address> <api key id> <api key>
+Usage: uv run python examples/vision-pick/vision_pick.py <machine address> <api key id> <api key>
            [--vision shapes|pointcloud]
 
 Take the address and an API key from the machine's CONNECT tab.

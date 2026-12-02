@@ -1,22 +1,20 @@
 import importlib.util
 import json
-from pathlib import Path
 
 import pytest
-
-EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
+from conftest import example_path
 SHELL_HALF_Y_MM = 150  # assets/viam_rover/rover.xml: the shell box spans +-0.15 m in y
 
 
 def load_script():
-    spec = importlib.util.spec_from_file_location("rover_avoid", EXAMPLES / "rover_avoid.py")
+    spec = importlib.util.spec_from_file_location("rover_avoid", example_path("rover_avoid.py"))
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     return script
 
 
 def load(name):
-    return json.loads((EXAMPLES / name).read_text())
+    return json.loads(example_path(name).read_text())
 
 
 def names(cfg):

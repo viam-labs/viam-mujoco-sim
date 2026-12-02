@@ -10,6 +10,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 import pytest
+from conftest import example_path
 
 from mujoco_module import bases, robots
 from mujoco_module.handles import ArmHandle, BaseHandle, CameraHandle, GripperHandle
@@ -17,8 +18,6 @@ from mujoco_module.robot_file import RobotHandle
 from mujoco_module.shapes import GEOM_TYPES
 from mujoco_module.sim import ROBOT_LIMB_ASSETS, WorldConfig
 from test_base import finish, frame_pose, settle
-
-EXAMPLES = Path(__file__).parents[1] / "examples"
 LIMBS = {"torso": "tiago_torso", "left-arm": "tiago_arm_left", "right-arm": "tiago_arm_right", "head": "tiago_head"}
 ARM_HOME = [-0.12, 1.42, 1.42, 2.21, -0.11, -0.95, 1.86]
 HOME = {"torso": [0.175], "left-arm": ARM_HOME, "right-arm": ARM_HOME, "head": [0.0, 0.0]}
@@ -279,7 +278,7 @@ def test_the_kinematics_shapes_of_different_limbs_and_the_base_dont_overlap_at_h
 
 
 def _script():
-    spec = importlib.util.spec_from_file_location("tiago_pick", EXAMPLES / "tiago_pick.py")
+    spec = importlib.util.spec_from_file_location("tiago_pick", example_path("tiago_pick.py"))
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     return script
@@ -294,7 +293,7 @@ def test_the_example_validates_and_matches_its_script():
     from mujoco_module.models.robot import MujocoRobot
     from test_robot_models import config
 
-    cfg = json.loads((EXAMPLES / "tiago-pick.json").read_text())
+    cfg = json.loads(example_path("tiago-pick.json").read_text())
     components = {c["name"]: c for c in cfg["components"]}
     models = {"robot": MujocoRobot, "arm": MujocoArm, "gripper": MujocoGripper, "base": MujocoBase}
     deps = {}

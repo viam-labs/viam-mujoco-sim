@@ -1,7 +1,7 @@
-"""De-palletize: carry the 12 cartons of examples/depalletize.json from the
+"""De-palletize: carry the 12 cartons of examples/depalletize/depalletize.json from the
 pallet to the conveyor with the UR5e and its ePick, in one client session.
 
-Usage: uv run python examples/depalletize.py <machine address> <api key id> <api key>
+Usage: uv run python examples/depalletize/depalletize.py <machine address> <api key id> <api key>
 
 Take the address and an API key from the machine's CONNECT tab.
 

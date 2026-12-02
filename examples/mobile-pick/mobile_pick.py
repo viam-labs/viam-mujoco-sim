@@ -1,8 +1,8 @@
-"""Mobile pick: the Husky of examples/husky-ur5e.json drives its UR5e to
+"""Mobile pick: the Husky of examples/mobile-pick/husky-ur5e.json drives its UR5e to
 table A, picks up the block, drives to table B and puts it down, in one
 client session.
 
-Usage: uv run python examples/mobile_pick.py <machine address> <api key id> <api key>
+Usage: uv run python examples/mobile-pick/mobile_pick.py <machine address> <api key id> <api key>
 
 Take the address and an API key from the machine's CONNECT tab.
 

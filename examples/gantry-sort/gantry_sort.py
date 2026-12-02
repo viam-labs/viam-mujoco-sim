@@ -1,7 +1,7 @@
-"""Gantry sort: move the blocks of examples/gantry-sort.json from the table
+"""Gantry sort: move the blocks of examples/gantry-sort/gantry-sort.json from the table
 into the bin of their colour, with the XYZ gantry and its ePick.
 
-Usage: uv run python examples/gantry_sort.py <machine address> <api key id> <api key> [--direct]
+Usage: uv run python examples/gantry-sort/gantry_sort.py <machine address> <api key id> <api key> [--direct]
 
 Take the address and an API key from the machine's CONNECT tab. For each
 block (red_1..red_4, blue_1..blue_4): read its pose with the world's
