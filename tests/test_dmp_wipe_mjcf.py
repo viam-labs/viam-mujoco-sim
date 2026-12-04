@@ -53,16 +53,19 @@ def test_table_loads_as_a_scene_with_360_cells():
     assert m.site("cell_0_0").bodyid == m.body("table").id
 
 
-def pressed(press_m: float):
-    """The table, and the wiper on a mocap holder (the flange) pointing down, centred on the 5 x 3
-    cells cols 5-9, rows 4-6, high enough that the free extended face would be press_m below the
-    surface. Settled for 1 s with the pad driven extended."""
+def pressed(press_m: float, tilt_deg: float = 0.0):
+    """The table, and the wiper on a mocap holder (the flange) pointing down, tilted tilt_deg about
+    x and 0.6 x that about y, centred on the 5 x 3 cells cols 5-9, rows 4-6, high enough that the
+    free extended face would be press_m below the surface. Settled for 1 s with the pad driven
+    extended."""
     spec = mujoco.MjSpec.from_file(str(TABLE))
+    quat = np.zeros(4)
+    mujoco.mju_euler2Quat(quat, np.radians([180.0 + tilt_deg, 0.6 * tilt_deg, 0.0]), "xyz")
     holder = spec.worldbody.add_body(
         name="holder",
         mocap=True,
         pos=[0.15, 0.11, TRAVEL_M - press_m + TCP_MM / 1000.0],
-        quat=[0, 1, 0, 0],
+        quat=quat,
     )
     frame = holder.add_frame()
     spec.attach(mujoco.MjSpec.from_file(str(WIPER)), prefix="w/", frame=frame)
@@ -83,3 +86,11 @@ def test_pressed_pad_reads_on_every_cell_under_it():
         assert data.sensor(name).data[0] == 0.0, name
     assert data.sensor("cell_15_15").data[0] == 0.0
     assert data.joint("w/pad_slide").qpos[0] == pytest.approx(0.010, abs=1e-3)
+
+
+def test_a_tilted_flange_still_loads_every_cell():
+    """The arm holds the flange about 0.6 degrees off level under the push; the pad's gimbal keeps
+    the whole face down. Without it, one side reads 0 N."""
+    _, data = pressed(0.005, tilt_deg=1.0)
+    for name in (f"cell_{r}_{c}" for r in range(4, 7) for c in range(5, 10)):
+        assert data.sensor(name).data[0] > THRESHOLD_N, name
