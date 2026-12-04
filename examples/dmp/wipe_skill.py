@@ -1,0 +1,157 @@
+"""Wipe a rectangle of any size from one recorded 4-lane zigzag.
+
+The demo (record_wipe.py) wipes a 200 x 200 mm patch. Its pressed segment is fitted in the patch
+frame (origin at the patch's start corner at the pressed flange height, x along the lanes, y
+between them) with movement_primitives' DMP. That DMP (Pastor 2009) does not scale its learned
+shape by goal - start, and a 4-lane zigzag ends on the side it started, so moving the goal would
+not stretch it: rollout() scales the forcing weights, start and goal per axis by patch / demo size
+by hand, and the duration by path length. That is the same as resizing the demo; what the DMP adds
+is one smooth, timed path with no stops.
+
+Positions are mm and orientations rotation matrices, as in kinematics.py and dmp_skill.py.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytransform3d.rotations as pr
+
+import dmp_skill as d
+from kinematics import Chain
+
+HERE = Path(__file__).resolve().parent
+CONFIG = HERE / "wipe.json"
+DEMO_FILE = HERE / "demo_wipe.json"
+
+CELL_MM = 20.0
+GRID_COLS, GRID_ROWS = 20, 18  # x (along the lanes) by y
+LANES = 4
+DEMO_W_MM = DEMO_H_MM = 200.0
+PAD_ACROSS_MM = 100.0  # the pad's long side, across the lanes
+WIPER_TCP_MM = 70.0  # flange to the retracted pad face: the wiper frame's z in wipe.json
+TRAVEL_MM, PRESS_MM = 20.0, 10.0
+FLANGE_ABOVE_MM = WIPER_TCP_MM + TRAVEL_MM - PRESS_MM  # pressed flange above the surface: 80
+HOVER_MM = 50.0
+SPEED_MM_S = 100.0
+SMOOTH_S = 0.1  # the demo's corners are rounded over this window
+RAMP_S = (
+    0.5  # the demo speeds up from rest and slows to rest over this; a DMP can't start at full speed
+)
+APPROACH_S, PRESS_S = 3.0, 1.0
+N_WEIGHTS = 50
+TOUCH_N = 0.3  # about half the force on each contact of a pressed pad box
+COMPRESSION_MM = (3.0, 17.0)  # contact held while the pad's compression stays in this band
+STOP_MM_S = 5.0
+# Tool z down; the pad's long side (tool x) along world y, across the lanes.
+R_TOOL = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+PATCHES = (
+    (120, 120),
+    (200, 200),
+    (300, 200),
+    (400, 200),
+    (200, 300),
+    (300, 300),
+    (400, 360),
+    (200, 360),
+)
+
+
+def table_origin(path: Path = CONFIG) -> np.ndarray:
+    """The table scene's frame translation (mm): the grid's outer corner on the surface."""
+    cfg = json.loads(Path(path).read_text())
+    frame = next(c["frame"] for c in cfg["components"] if c["name"] == "table")
+    assert "orientation" not in frame, "the wipe assumes a world-aligned table"
+    t = frame["translation"]
+    return np.array([t["x"], t["y"], t["z"]], dtype=float)
+
+
+def patch_to_world(p: np.ndarray) -> np.ndarray:
+    """Patch-frame flange positions (n, 3) to world."""
+    return p + table_origin() + [0.0, 0.0, FLANGE_ABOVE_MM]
+
+
+def corners(w: float, h: float) -> np.ndarray:
+    """The 4-lane zigzag's 8 corners (x along the lanes)."""
+    pts = []
+    for i, y in enumerate(np.linspace(0.0, h, LANES)):
+        a, b = (0.0, w) if i % 2 == 0 else (w, 0.0)
+        pts += [(a, y), (b, y)]
+    return np.array(pts)
+
+
+def path_length(w: float, h: float) -> float:
+    return LANES * w + h
+
+
+def zigzag(w: float, h: float) -> tuple[np.ndarray, np.ndarray]:
+    """The zigzag at SPEED_MM_S, ramping from and to rest over RAMP_S, corners rounded over
+    SMOOTH_S: (t (n,), p (n, 2))."""
+    c = corners(w, h)
+    cum = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))]
+    total = cum[-1] / SPEED_MM_S + RAMP_S  # the two ramps together lose RAMP_S of full-speed travel
+    n = round(total / d.DT_S) + 1
+    t = np.arange(n) * d.DT_S
+    v = SPEED_MM_S * np.minimum(1.0, np.minimum(t, total - t) / RAMP_S).clip(0.0)
+    s = np.r_[0.0, np.cumsum((v[1:] + v[:-1]) / 2 * d.DT_S)]
+    s *= cum[-1] / s[-1]
+    p = np.column_stack([np.interp(s, cum, c[:, 0]), np.interp(s, cum, c[:, 1])])
+    k = int(SMOOTH_S / d.DT_S) | 1
+    padded = np.pad(p, ((k // 2, k // 2), (0, 0)), mode="edge")
+    kernel = np.ones(k) / k
+    p = np.column_stack([np.convolve(padded[:, i], kernel, "valid") for i in range(2)])
+    return t, p
+
+
+def approach_and_press(chain: Chain) -> tuple[d.Trajectory, d.Trajectory]:
+    """Ready to HOVER_MM above the start corner (min-jerk, tool turned to R_TOOL), then straight down
+    to the pressed start."""
+    r0, p0 = chain.fk(d.READY_Q)
+    start = patch_to_world(np.zeros((1, 3)))[0]
+    hover = start + [0.0, 0.0, HOVER_MM]
+    q0, q1 = pr.quaternion_from_matrix(r0), pr.quaternion_from_matrix(R_TOOL)
+    s = d.min_jerk(round(APPROACH_S / d.DT_S) + 1)
+    approach = d.Trajectory(
+        np.arange(len(s)) * d.DT_S,
+        p0 + np.outer(s, hover - p0),
+        [
+            pr.matrix_from_quaternion(pr.quaternion_slerp(q0, q1, si, shortest_path=True))
+            for si in s
+        ],
+    )
+    s = d.min_jerk(round(PRESS_S / d.DT_S) + 1)
+    press = d.Trajectory(
+        np.arange(len(s)) * d.DT_S, hover + np.outer(s, start - hover), [R_TOOL] * len(s)
+    )
+    return approach, press
+
+
+def scripted_recording(chain: Chain) -> dict:
+    """The demonstration record_wipe.py plays, in its file format at 100 Hz: approach, press, then
+    the 200 x 200 zigzag pressed. Marks where the wipe starts and ends."""
+    approach, press = approach_and_press(chain)
+    _, p2 = zigzag(DEMO_W_MM, DEMO_H_MM)
+    wipe = patch_to_world(np.column_stack([p2, np.zeros(len(p2))]))
+    segs = [(approach.p_mm, approach.r), (press.p_mm, press.r), (wipe, [R_TOOL] * len(wipe))]
+    rows, ts, marks, t0 = [], [], [], 0.0
+    for k, (p, r) in enumerate(segs):
+        for j in range(0 if k == 0 else 1, len(p)):
+            rows.append(d.pose_row(p[j], r[j]))
+            ts.append(round(t0 + j * d.DT_S, 6))
+        t0 += (len(p) - 1) * d.DT_S
+        marks.append(round(t0, 6))
+    return {
+        "t": ts,
+        "pose": rows,
+        "wipe_start_t": marks[1],
+        "wipe_end_t": marks[2],
+        "start_joints_deg": np.degrees(d.READY_Q).tolist(),
+    }
+
+
+def load_wipe(rec: dict) -> tuple[np.ndarray, np.ndarray]:
+    """The recording's pressed segment in the patch frame: (t from 0 (n,), p (n, 3) mm)."""
+    seg = d.segment(rec, rec["wipe_start_t"], rec["wipe_end_t"])
+    return seg.t, seg.p_mm - patch_to_world(np.zeros((1, 3)))[0]
