@@ -101,10 +101,17 @@ def static_bodies(model: mujoco.MjModel) -> set[int]:
     return found
 
 
-def _corners(model: mujoco.MjModel, data: mujoco.MjData, geom: int) -> np.ndarray:
-    """The 8 corners of a geom's bounding box, world frame."""
-    center, half = model.geom_aabb[geom, :3], model.geom_aabb[geom, 3:]
-    local = center + np.array(list(itertools.product((-1, 1), repeat=3))) * half
+def geom_points(model: mujoco.MjModel, data: mujoco.MjData, geom: int) -> np.ndarray:
+    """Points spanning a geom, world frame: a mesh's vertices, else the 8
+    corners of its bounding box. A mesh's box is aligned to its principal
+    axes, so its corners can sit far outside a tilted mesh."""
+    if model.geom_type[geom] == _MESH:
+        mesh = model.geom_dataid[geom]
+        start = model.mesh_vertadr[mesh]
+        local = model.mesh_vert[start : start + model.mesh_vertnum[mesh]]
+    else:
+        center, half = model.geom_aabb[geom, :3], model.geom_aabb[geom, 3:]
+        local = center + np.array(list(itertools.product((-1, 1), repeat=3))) * half
     return data.geom_xpos[geom] + local @ data.geom_xmat[geom].reshape(3, 3).T
 
 
@@ -122,11 +129,7 @@ def _radius(model: mujoco.MjModel, data: mujoco.MjData, joint: int) -> float | N
             return float(model.geom_size[geom, 0])
     for geom in geoms:
         if model.geom_type[geom] == _MESH:
-            mesh = model.geom_dataid[geom]
-            start = model.mesh_vertadr[mesh]
-            vertices = model.mesh_vert[start : start + model.mesh_vertnum[mesh]]
-            points = data.geom_xpos[geom] + vertices @ data.geom_xmat[geom].reshape(3, 3).T
-            rel = points - data.xanchor[joint]
+            rel = geom_points(model, data, geom) - data.xanchor[joint]
             axis = data.xaxis[joint]
             return float(np.max(np.linalg.norm(rel - np.outer(rel @ axis, axis), axis=1)))
     return None
@@ -246,7 +249,7 @@ def _finish(model: mujoco.MjModel, data: mujoco.MjData, **fields: Any) -> Base:
     """The Base with what every drive shares: placement, mass, yaw inertia, chassis box."""
     forward = np.array(FORWARD_AXES[fields["forward_axis"]])
     collision = [g for g in range(model.ngeom) if model.geom_bodyid[g] != 0 and _collides(model, g)]
-    lift = -min((float(_corners(model, data, g)[:, 2].min()) for g in collision), default=0.0)
+    lift = -min((float(geom_points(model, data, g)[:, 2].min()) for g in collision), default=0.0)
     yaw = math.atan2(forward[0], forward[1])
     izz = 0.0
     for body in range(1, model.nbody):
@@ -256,7 +259,7 @@ def _finish(model: mujoco.MjModel, data: mujoco.MjData, **fields: Any) -> Base:
     chassis_geoms = _chassis_geoms(model)
     box = None
     if chassis_geoms:
-        points = _to_viam(np.vstack([_corners(model, data, g) for g in chassis_geoms]), yaw, lift)
+        points = _to_viam(np.vstack([geom_points(model, data, g) for g in chassis_geoms]), yaw, lift)
         low, high = points.min(axis=0), points.max(axis=0)
         box = ((low + high) / 2, high - low)
     forward_axis = fields.pop("forward_axis")
