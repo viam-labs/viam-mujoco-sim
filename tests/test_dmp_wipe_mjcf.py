@@ -8,12 +8,14 @@ import numpy as np
 import pytest
 
 from mujoco_module.handles import ArmHandle, GripperHandle
+from mujoco_module.scenes import load_scene
 
 DMP = Path(__file__).parents[1] / "examples" / "dmp"
 WIPER = DMP / "wiper.xml"
 TABLE = DMP / "wipe_table.xml"
 TRAVEL_M = 0.02
 TCP_MM = 70.0  # wipe_skill.WIPER_TCP_MM
+THRESHOLD_N = 0.3  # wipe_skill.TOUCH_N
 
 
 @pytest.fixture
@@ -39,13 +41,8 @@ def test_tcp_is_the_retracted_pad_face(wiper):
     assert wiper.measure()["tcp_mm"] == pytest.approx(TCP_MM, abs=2.0)
 
 
-from mujoco_module.scenes import load_scene
-
-THRESHOLD_N = 0.3  # wipe_skill.TOUCH_N
-
-
 def test_table_loads_as_a_scene_with_360_cells():
-    load_scene("table", str(TABLE))
+    load_scene("table", str(TABLE))  # raises on anything a scene can't hold
     m = mujoco.MjModel.from_xml_path(str(TABLE))
     names = {m.sensor(i).name for i in range(m.nsensor)}
     assert names == {f"cell_{r}_{c}" for r in range(18) for c in range(20)}
@@ -82,5 +79,7 @@ def test_pressed_pad_reads_on_every_cell_under_it():
     under = {f"cell_{r}_{c}" for r in range(4, 7) for c in range(5, 10)}
     for name in under:
         assert data.sensor(name).data[0] > THRESHOLD_N, name
+    for name in ("cell_4_10", "cell_3_7"):
+        assert data.sensor(name).data[0] == 0.0, name
     assert data.sensor("cell_15_15").data[0] == 0.0
     assert data.joint("w/pad_slide").qpos[0] == pytest.approx(0.010, abs=1e-3)

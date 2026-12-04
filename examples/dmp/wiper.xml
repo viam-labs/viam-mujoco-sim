@@ -2,12 +2,13 @@
   <!-- A spring-loaded wiper pad for examples/dmp's wipe, attached as a viam-labs:mujoco-sim:gripper
        mjcf at the arm's flange site (+z out of the flange). The pad slides 20 mm along +z. Its one
        actuator is a damped position servo that acts as the spring: ctrlrange runs 10 mm past the
-       joint's upper limit, so Grab (the high end) holds the free pad preloaded against its limit,
-       and pressed 10 mm in it pushes kp x 20 mm, about 40 N. Open (the low end) retracts it. The
-       contact face is a 5 x 3 grid of small boxes at 20 mm pitch, one per touch cell of
-       wipe_table.xml: a single flat box on a box makes only 4 contacts, at its corners. The pad's
-       100 mm side is along x. The stiff limit (solreflimit, the minimum for a 2 ms step) keeps the
-       preloaded pad within 0.3 mm of it; the default lets it sit 2.4 mm past. Retracted, the face is 70 mm from the flange (wipe_skill.WIPER_TCP_MM). -->
+       joint's upper limit, so Grab (the high end) holds the free pad preloaded against its limit, and
+       pressed 10 mm in it pushes kp x 20 mm, about 40 N. Open (the low end) retracts it. The contact
+       face is a 5 x 3 grid of small boxes at 20 mm pitch, one per touch cell of wipe_table.xml: a
+       single flat box on a box makes only 4 contacts, at its corners. The pad's 100 mm side is along
+       the tool's x (wipe_skill turns it across the lanes, world y). The stiff limit (solreflimit, the
+       minimum at the default 2 ms step) keeps the preloaded pad within 0.3 mm of it; the default lets
+       it sit 2.4 mm past. Retracted, the face is 70 mm from the flange (wipe_skill.WIPER_TCP_MM). -->
   <default>
     <default class="pad">
       <geom type="box" size="0.009 0.009 0.003" rgba="0.15 0.35 0.75 1" friction="0.6 0.005 0.0001" mass="0.005"/>
