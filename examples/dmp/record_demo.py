@@ -73,31 +73,35 @@ async def record(address: str, key_id: str, key: str) -> dict:
 
         async def sample() -> None:
             while not done.is_set():
+                t = time.monotonic()
                 pose = await arm.get_end_position()
-                ts.append(round(time.monotonic() - t0, 4))
+                ts.append(round(t - t0, 4))
                 rows.append([pose.x, pose.y, pose.z, pose.o_x, pose.o_y, pose.o_z, pose.theta])
-                await asyncio.sleep(0.02)
+                await asyncio.sleep(max(0.0, 0.02 - (time.monotonic() - t)))
 
         async def play(phase: str) -> None:
             await arm.move_through_joint_positions([JointPositions(values=w) for w in waypoints[phase]])
 
         sampler = asyncio.create_task(sample())
         marks = {}
-        await play("reach")
-        marks["pregrasp_t"] = time.monotonic() - t0
-        await play("move_in")
-        await gripper.grab()
-        holding = await d.wait_holding(gripper)
-        marks["grasp_t"] = time.monotonic() - t0
-        await play("pull")
-        await asyncio.sleep(0.5)
-        opened_mm = float((await drawers.get_readings())[f"drawer_{d.DEMO_DRAWER}_open"]) * 1000.0
-        await gripper.open()
-        marks["release_t"] = time.monotonic() - t0
-        await play("retreat")
-        await asyncio.sleep(0.2)
-        done.set()
-        await sampler
+        try:
+            await play("reach")
+            marks["pregrasp_t"] = time.monotonic() - t0
+            await play("move_in")
+            await gripper.grab()
+            holding = await d.wait_holding(gripper)
+            marks["grasp_t"] = time.monotonic() - t0
+            await play("pull")
+            await asyncio.sleep(0.5)
+            opened_mm = float((await drawers.get_readings())[f"drawer_{d.DEMO_DRAWER}_open"]) * 1000.0
+            await gripper.open()
+            await d.wait_released(gripper)
+            marks["release_t"] = time.monotonic() - t0
+            await play("retreat")
+            await asyncio.sleep(0.2)
+        finally:
+            done.set()
+            await sampler
     finally:
         await robot.close()
     return {
@@ -120,11 +124,12 @@ def main() -> None:
     ap.add_argument("--out", default=str(d.DEMO_FILE))
     args = ap.parse_args()
     rec = asyncio.run(record(args.address, args.api_key_id, args.api_key))
-    Path(args.out).write_text(json.dumps(rec, indent=1))
-    print(f"{len(rec['t'])} samples over {rec['t'][-1]:.1f} s; holding={rec['holding']}; "
-          f"drawer opened {rec['opened_mm']} mm -> {args.out}")
+    summary = f"{len(rec['t'])} samples over {rec['t'][-1]:.1f} s; holding={rec['holding']}; drawer opened {rec['opened_mm']} mm"
     if rec["opened_mm"] < OPENED_MIN_MM:
+        print(f"{summary}; below {OPENED_MIN_MM} mm, {args.out} not written")
         sys.exit(1)
+    Path(args.out).write_text(json.dumps(rec, indent=1))
+    print(f"{summary} -> {args.out}")
 
 
 if __name__ == "__main__":

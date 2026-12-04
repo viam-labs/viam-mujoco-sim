@@ -10,7 +10,7 @@
 """Open all 9 drawers of the cell from one recorded demo (demo_drawer.json), and score each.
 
     uv run examples/dmp/dmp_sweep.py run <machine address> <api key id> <api key> [--images DIR]
-    uv run examples/dmp/dmp_sweep.py plan  --out plans.json          # no robot: plans and checks
+    uv run examples/dmp/dmp_sweep.py [--demo demo.json] plan --out plans.json   # no robot: plans and checks
     uv run examples/dmp/dmp_sweep.py score --plans plans.json --measured measured.json
 
 `run` works against a machine configured from drawers.json. For each handle whose plan passes the
@@ -80,10 +80,14 @@ def score(cases: list[dict], measured: dict[str, dict]) -> dict:
         row = {k: c[k] for k in ("name", "safe", "min_clearance_mm", "closest", "max_joint_step_deg", "reach_shape_error_mm")}
         m = measured.get(c["name"])
         if m is not None:
-            row["opened_mm"] = m["opened_mm"]
+            mm = m.get("opened_mm")
+            row["opened_mm"] = mm
             row["holding"] = m.get("holding")
-            row["opened"] = m["opened_mm"] >= OPENED_MIN_MM
-            row["held"] = abs(m["opened_mm"] - d.PULL_MM) <= HELD_TOL_MM
+            row["error"] = m.get("error")
+            row["opened"] = mm is not None and mm >= OPENED_MIN_MM
+            row["held"] = mm is not None and abs(mm - d.PULL_MM) <= HELD_TOL_MM
+            if mm is None:
+                del row["opened_mm"]
         rows.append(row)
     summary = {
         "handles": len(rows),
@@ -97,7 +101,7 @@ def score(cases: list[dict], measured: dict[str, dict]) -> dict:
 
 def print_report(report: dict) -> None:
     cols = ["name", "safe", "opened_mm", "opened", "held", "min_clearance_mm", "closest",
-            "max_joint_step_deg", "reach_shape_error_mm"]
+            "max_joint_step_deg", "reach_shape_error_mm", "error"]
     print("\t".join(cols))
     for r in report["rows"]:
         print("\t".join(str(r.get(c, "")) for c in cols))
@@ -127,24 +131,29 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
             if not c["safe"]:
                 print(c["name"], "skipped: fails the pre-move checks", c["checks"], flush=True)
                 continue
-            await world.do_command({"command": "reset"})
-            await gripper.open()
-            await arm.move_to_joint_positions(JointPositions(values=c["start_joints_deg"]))
-            await play(c, "reach")
-            await play(c, "move_in")
-            await gripper.grab()
-            holding = await d.wait_holding(gripper)
-            await play(c, "pull")
-            await asyncio.sleep(0.5)
-            readings = await Sensor.from_robot(robot, f"{c['cabinet']}-drawers").get_readings()
-            opened_mm = round(float(readings[f"drawer_{c['drawer']}_open"]) * 1000.0, 1)
-            if images is not None:
-                imgs, _ = await Camera.from_robot(robot, "scene-cam").get_images()
-                (images / f"{c['cabinet']}_drawer_{c['drawer']}.jpg").write_bytes(imgs[0].data)
-            await gripper.open()
-            await play(c, "retreat")
-            measured[c["name"]] = {"opened_mm": opened_mm, "holding": holding}
-            print(c["name"], measured[c["name"]], flush=True)
+            try:
+                await world.do_command({"command": "reset"})
+                await gripper.open()
+                await arm.move_to_joint_positions(JointPositions(values=c["start_joints_deg"]))
+                await play(c, "reach")
+                await play(c, "move_in")
+                await gripper.grab()
+                holding = await d.wait_holding(gripper)
+                await play(c, "pull")
+                await asyncio.sleep(0.5)
+                readings = await Sensor.from_robot(robot, f"{c['cabinet']}-drawers").get_readings()
+                opened_mm = round(float(readings[f"drawer_{c['drawer']}_open"]) * 1000.0, 1)
+                if images is not None:
+                    imgs, _ = await Camera.from_robot(robot, "scene-cam").get_images()
+                    (images / f"{c['cabinet']}_drawer_{c['drawer']}.jpg").write_bytes(imgs[0].data)
+                await gripper.open()
+                await d.wait_released(gripper)
+                await play(c, "retreat")
+                measured[c["name"]] = {"opened_mm": opened_mm, "holding": holding}
+                print(c["name"], measured[c["name"]], flush=True)
+            except Exception as e:
+                measured[c["name"]] = {"error": str(e)}
+                print(c["name"], "failed:", e, flush=True)
     finally:
         await robot.close()
     return measured

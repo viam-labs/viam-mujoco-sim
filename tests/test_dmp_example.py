@@ -185,3 +185,5 @@ def test_sweep_plans_and_scores_every_handle(cases):
     assert rows[cases[0]["name"]]["opened"] and rows[cases[0]["name"]]["held"]
     assert not rows[cases[1]["name"]]["opened"] and not rows[cases[1]["name"]]["held"]
     assert report["summary"] == {"handles": 9, "safe": 9, "run": 2, "opened": 1, "held": 1}
+    failed = {r["name"]: r for r in s.score(cases, {**measured, cases[2]["name"]: {"error": "x"}})["rows"]}[cases[2]["name"]]
+    assert failed["error"] == "x" and not failed["opened"] and not failed["held"]

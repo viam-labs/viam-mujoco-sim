@@ -367,6 +367,16 @@ async def wait_holding(gripper, timeout_s: float = 3.0) -> bool:
     return False
 
 
+async def wait_released(gripper, timeout_s: float = 3.0) -> bool:
+    """After Open (which returns at once): poll IsHoldingSomething until the jaw has let go."""
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        if not (await gripper.is_holding_something()).is_holding_something:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
 def shape_error_mm(demo: Trajectory, traj: Trajectory) -> float:
     """RMS distance (mm) between the rollout and the demo after the best similarity transform
     (rotation, uniform scale, translation) of the rollout onto the demo: how far the path's shape,
