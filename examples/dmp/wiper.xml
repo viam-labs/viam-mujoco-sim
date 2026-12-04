@@ -3,7 +3,7 @@
        mjcf at the arm's flange site (+z out of the flange). The pad slides 20 mm along +z. Its one
        actuator is a damped position servo that acts as the spring: ctrlrange runs 10 mm past the
        joint's upper limit, so Grab (the high end) holds the free pad preloaded against its limit, and
-       pressed 10 mm in it pushes kp x 20 mm, about 40 N. Open (the low end) retracts it. The contact
+       compressed 5-10 mm it pushes kp x (10 mm + compression), 30-40 N. Open (the low end) retracts it. The contact
        face is a 5 x 3 grid of small boxes at 20 mm pitch, one per touch cell of wipe_table.xml: a
        single flat box on a box makes only 4 contacts, at its corners. The pad's 100 mm side is along
        the tool's x (wipe_skill turns it across the lanes, world y). The stiff limit (solreflimit, the

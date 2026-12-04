@@ -44,9 +44,8 @@ FLANGE_ABOVE_MM = WIPER_TCP_MM + TRAVEL_MM - PRESS_MM  # pressed flange above th
 HOVER_MM = 50.0
 SPEED_MM_S = 100.0
 SMOOTH_S = 0.1  # the demo's corners are rounded over this window
-RAMP_S = (
-    0.5  # the demo speeds up from rest and slows to rest over this; a DMP can't start at full speed
-)
+# the demo speeds up from rest and slows to rest over this; a DMP can't start at full speed
+RAMP_S = 0.5
 APPROACH_S, PRESS_S = 3.0, 1.0
 N_WEIGHTS = 50
 # The module's MoveThroughJointPositions sends one waypoint per 20 ms sim tick at least (arm.py

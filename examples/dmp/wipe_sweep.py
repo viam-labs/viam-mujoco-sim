@@ -40,10 +40,8 @@ import wipe_skill as w
 from kinematics import Chain, matrix_to_ov
 
 METHODS = ("dmp", "naive", "constrained")
-LINE_TOL_MM, ORIENT_TOL_DEG = (
-    2.0,
-    1.0,
-)  # constrained: 1 deg is loose enough to plan; 5 deg across the 100 mm pad would be 8.7 mm of tilt
+# constrained: 1 deg is loose enough to plan; 5 deg across the 100 mm pad would be 8.7 mm of tilt
+LINE_TOL_MM, ORIENT_TOL_DEG = 2.0, 1.0
 # Frame-name pairs the planner may let touch: the extended (":closed") copies of the wiper's pad
 # against the table top. Names as the machine reports them (`<component>:<geom>[:open|:closed]`):
 # without these every pressed goal fails on "table:top and wiper:pad_plate:closed".
@@ -145,11 +143,6 @@ def print_report(report: dict) -> None:
 async def run_on_machine(
     address: str, key_id: str, key: str, cases: list[dict], images: Path | None
 ) -> dict:
-    if ALLOWED == [] and any(c["method"] != "dmp" for c in cases):
-        raise SystemExit(
-            "ALLOWED is empty: confirm the wiper/table frame names on the machine (Task 8) and "
-            "fill it in, or run with --methods dmp"
-        )
     from viam.components.arm import Arm, JointPositions
     from viam.components.camera import Camera
     from viam.components.generic import Generic

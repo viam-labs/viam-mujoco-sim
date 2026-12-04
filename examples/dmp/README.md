@@ -238,11 +238,12 @@ One run of 8 patches with all 3 methods. All 24 cases were safe and none failed.
 - **DMP.** It covered 99.7 to 100% with no stops and held contact on 7 of 8 patches. On 400x200 the
   compression dipped to 2.97 mm at the far reach.
 - **Naive planner.** Its free paths lift the pad off the table between corners: compression fell to -0.5 mm,
-  the pad fully extended in the air. Coverage falls from 100% to 26% as the patches grow.
-- **Constrained planner.** It covered 100% but stopped 6 times, once per corner, and took 1.4 to 1.6 times the
-  DMP's time. Contact dropped near 0 on the legs toward -x, where the flange rose 12 to 13.5 mm above its
-  command against about 7 mm elsewhere. Likely because each leg is planned from the arm's measured pose, which
-  the pad's push has already lifted. The DMP plays one commanded path.
+  the pad fully extended in the air. Coverage falls to 26% on the largest patch.
+- **Constrained planner.** It covered 99.7 to 100% but stopped 6 times, once per inner corner, and took
+  1.1 to 1.5 times the DMP's time. Contact dropped near 0 on the legs toward -x. In a traced re-run of the
+  200x200 constrained case, the flange rose 12 to 13.5 mm above its command there, against about 7 mm
+  elsewhere. Likely because each leg is planned from the arm's measured pose, which the pad's push has
+  already lifted. The DMP plays one commanded path.
 - **Overspill is built in.** The pad (100 mm across the lanes) is centred on the lane ends, so it hangs up to
   50 mm past every patch smaller than the grid, for every method. 400x360 shows 0 because the patch is the
   whole grid.
@@ -252,7 +253,7 @@ One run of 8 patches with all 3 methods. All 24 cases were safe and none failed.
 
 ### Things to know
 
-- **The sim UR5e gives 4 to 8 mm under the pad's 30 to 50 N push.** The press is 15 mm commanded for 5 to
+- **The sim UR5e gives 4 to 8 mm under the pad's 30 to 40 N push.** The press is 15 mm commanded for 5 to
   9.6 mm actual.
 - **The demo's recorded z is replaced by the commanded height when fitting.** Otherwise the DMP learns the lift
   and the replay lifts again.
