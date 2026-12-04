@@ -116,3 +116,26 @@ def test_every_patch_plans_safe(chain, skill):
         plans = w.plan_patch(chain, skill, scene, wd, h)
         bad = {ph: p.summary() for ph, p in plans.items() if not p.ok}
         assert not bad, ((wd, h), bad)
+
+
+def test_patch_cells():
+    cells = w.patch_cells(40, 60)
+    assert cells == {f"cell_{r}_{c}" for r in range(3) for c in range(2)}
+
+
+def test_coverage_and_overspill():
+    touched = {"cell_0_0", "cell_0_1", "cell_2_1", "cell_5_5"}
+    cov, over = w.coverage(touched, 40, 60)
+    assert cov == pytest.approx(50.0) and over == 1
+
+
+def test_touched_from_readings():
+    assert w.touched({"cell_0_0": 0.5, "cell_0_1": 0.1, "cell_1_0": 0.0}) == {"cell_0_0"}
+
+
+def test_count_stops():
+    t = np.arange(0, 3, 0.02)
+    x = np.where(t < 1, 100 * t, np.where(t < 1.5, 100.0, 100 + 100 * (t - 1.5)))
+    p = np.column_stack([x, np.zeros_like(x), np.zeros_like(x)])
+    assert w.count_stops(t, p) == 1
+    assert w.count_stops(t, np.column_stack([100 * t, 0 * t, 0 * t])) == 0

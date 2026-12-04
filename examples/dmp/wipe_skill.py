@@ -13,8 +13,10 @@ Positions are mm and orientations rotation matrices, as in kinematics.py and dmp
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -221,3 +223,56 @@ def plan_patch(
         plans[name] = d.plan_joints(chain, traj, q, scene)
         q = plans[name].q[-1]
     return plans
+
+
+# --- scoring ---------------------------------------------------------------------------------
+
+
+def patch_cells(w: float, h: float) -> set[str]:
+    """The grid cells whose centres lie in the w x h patch at the grid's corner."""
+    return {
+        f"cell_{r}_{c}"
+        for r in range(GRID_ROWS)
+        for c in range(GRID_COLS)
+        if (c + 0.5) * CELL_MM < w and (r + 0.5) * CELL_MM < h
+    }
+
+
+def touched(readings: dict[str, float]) -> set[str]:
+    return {name for name, v in readings.items() if float(v) > TOUCH_N}
+
+
+def coverage(touched_cells: set[str], w: float, h: float) -> tuple[float, int]:
+    """(% of the patch's cells touched, cells touched outside it)."""
+    inside = patch_cells(w, h)
+    return 100.0 * len(touched_cells & inside) / len(inside), len(touched_cells - inside)
+
+
+def count_stops(t: np.ndarray, p: np.ndarray) -> int:
+    """Times the flange speed fell below STOP_MM_S after first moving, ignoring the final rest.
+    Speed over 0.1 s windows, so 50 Hz sampling jitter doesn't count."""
+    t, p = np.asarray(t, float), np.asarray(p, float)
+    lag = max(1, round(0.1 / np.median(np.diff(t))))
+    v = np.linalg.norm(p[lag:] - p[:-lag], axis=1) / (t[lag:] - t[:-lag])
+    moving = v >= STOP_MM_S
+    if not moving.any():
+        return 0
+    first, last = np.argmax(moving), len(moving) - 1 - np.argmax(moving[::-1])
+    inner = moving[first : last + 1]
+    return int(np.sum(inner[:-1] & ~inner[1:]))
+
+
+async def wait_jaw(gripper, end: str, timeout_s: float = 3.0) -> bool:
+    """After Grab or Open (which return at once): poll until the pad is within 1 mm of `end`
+    ("open" or "closed")."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        m = (await gripper.is_holding_something()).meta
+        if abs(float(m["jaw"]) - float(m[end])) <= 0.001:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+def compression_mm(meta: dict) -> float:
+    return (float(meta["closed"]) - float(meta["jaw"])) * 1000.0
