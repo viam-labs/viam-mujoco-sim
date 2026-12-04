@@ -153,3 +153,38 @@ def test_count_stops():
 def test_timed_rollout_duration_follows_path_length(skill, wd, h):
     want = skill.duration_s * w.path_length(wd, h) / w.path_length(200, 200)
     assert abs(len(w.rollout(skill, wd, h)) * w.d.DT_S - want) < 3 * w.d.DT_S
+
+
+def test_build_cases_has_every_patch_and_method(rec, tmp_path):
+    import json
+
+    import wipe_sweep as s
+
+    path = tmp_path / "demo.json"
+    path.write_text(json.dumps(rec))
+    cases = s.build_cases(path)
+    assert [(c["w"], c["h"], c["method"]) for c in cases] == [
+        (wd, h, m) for wd, h in w.PATCHES for m in s.METHODS
+    ]
+    for c in cases:
+        assert c["safe"] and c["approach_deg"] and c["press_deg"]
+        assert len(c["corners_world"]) == 8
+        assert ("wipe_deg" in c) == (c["method"] == "dmp")
+
+
+def test_score_rows():
+    import wipe_sweep as s
+
+    cases = [
+        {"name": "200x200/dmp", "w": 200, "h": 200, "method": "dmp", "safe": True, "plan_s": 0.4}
+    ]
+    measured = {
+        "200x200/dmp": {
+            "touched": [f"cell_{r}_{c}" for r in range(10) for c in range(5)] + ["cell_17_19"],
+            "compression_mm": [8.0, 12.0],
+            "exec_s": 10.2,
+            "stops": 0,
+        }
+    }
+    row = s.score(cases, measured)["rows"][0]
+    assert row["coverage_pct"] == 50.0 and row["overspill"] == 1 and row["contact_held"]
