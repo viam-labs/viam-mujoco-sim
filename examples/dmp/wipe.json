@@ -7,7 +7,7 @@
     {
       "name": "arm", "api": "rdk:component:arm", "model": "viam-labs:mujoco-sim:arm",
       "frame": { "parent": "world" },
-      "attributes": { "world": "sim-world", "asset": "ur5e", "max_joint_deg_s": 60, "max_joint_deg_s2": 120 }
+      "attributes": { "world": "sim-world", "asset": "ur5e", "max_joint_deg_s": 60, "max_joint_deg_s2": 120, "path_tolerance_delta_deg": 1.5 }
     },
     {
       "name": "wiper", "api": "rdk:component:gripper", "model": "viam-labs:mujoco-sim:gripper",

@@ -37,8 +37,10 @@ LANES = 4
 DEMO_W_MM = DEMO_H_MM = 200.0
 PAD_ACROSS_MM = 100.0  # the pad's long side, across the lanes
 WIPER_TCP_MM = 70.0  # flange to the retracted pad face: the wiper frame's z in wipe.json
-TRAVEL_MM, PRESS_MM = 20.0, 10.0
-FLANGE_ABOVE_MM = WIPER_TCP_MM + TRAVEL_MM - PRESS_MM  # pressed flange above the surface: 80
+# The commanded press. The sim UR5e gives 4-8 mm under the pad's push (stiffer near the base), so a
+# 15 mm press leaves the pad compressed about 5-9 mm, inside COMPRESSION_MM; 10 mm left it near 2.
+TRAVEL_MM, PRESS_MM = 20.0, 15.0
+FLANGE_ABOVE_MM = WIPER_TCP_MM + TRAVEL_MM - PRESS_MM  # pressed flange above the surface: 75
 HOVER_MM = 50.0
 SPEED_MM_S = 100.0
 SMOOTH_S = 0.1  # the demo's corners are rounded over this window
@@ -208,7 +210,7 @@ def rollout(skill: WipeSkill, w: float, h: float, duration_s: float | None = Non
 def cell_scene() -> Scene:
     """The floor and the table (top and pedestal as one box from the floor to the surface). The
     wiper is the scene's gripper capsule: 20 mm long, 50 mm radius, the housing and the pad's width;
-    pressed, its end is 10 mm above the surface. The pad itself touches the table by design."""
+    pressed, its end is 5 mm above the surface. The pad itself touches the table by design."""
     o = table_origin()
     m = 50.0
     table = Box(

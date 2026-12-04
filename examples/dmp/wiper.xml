@@ -24,8 +24,8 @@
         <joint name="pad_slide" type="slide" axis="0 0 1" range="0 0.02" limited="true" solreflimit="0.004 1"/>
         <inertial pos="0 0 0" mass="0.01" diaginertia="1e-6 1e-6 1e-6"/>
         <body name="pad_face">
-          <joint name="tilt_x" type="hinge" axis="1 0 0" range="-0.2 0.2" stiffness="2" damping="0.05"/>
-          <joint name="tilt_y" type="hinge" axis="0 1 0" range="-0.2 0.2" stiffness="2" damping="0.05"/>
+          <joint name="tilt_x" type="hinge" pos="0 0 0.01" axis="1 0 0" range="-0.2 0.2" stiffness="2" damping="0.05"/>
+          <joint name="tilt_y" type="hinge" pos="0 0 0.01" axis="0 1 0" range="-0.2 0.2" stiffness="2" damping="0.05"/>
           <geom name="pad_plate" type="box" size="0.05 0.03 0.002" pos="0 0 0.002" rgba="0.9 0.9 0.92 1" mass="0.05"/>
           <!-- 5 x 3 boxes, centres at x -0.04..0.04, y -0.02..0.02; face at z 0.010 -->
           <geom name="pad_0" class="pad" pos="-0.04 -0.02 0.007"/>

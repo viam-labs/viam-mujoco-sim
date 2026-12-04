@@ -45,9 +45,9 @@ def test_corners_zigzag_four_lanes():
     ]
 
 
-def test_pressed_flange_is_80_mm_above_the_surface():
+def test_pressed_flange_is_75_mm_above_the_surface():
     p = w.patch_to_world(np.zeros((1, 3)))[0]
-    assert np.allclose(p, w.table_origin() + [0, 0, 80.0])
+    assert np.allclose(p, w.table_origin() + [0, 0, 75.0])
 
 
 def test_tool_points_down_with_the_pad_across_the_lanes():
