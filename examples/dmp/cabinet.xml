@@ -1,8 +1,8 @@
 <mujoco model="cabinet">
   <!-- A three-drawer cabinet for examples/dmp, placed three times by drawers.json.
        Origin on the floor under the middle of the front face; +x points out of the front, so a
-       drawer opens along +x. Metres. Each drawer is a child of the carcass, so MuJoCo's
-       parent/child filter drops their contacts. Its jointpos sensor reads how far it is open,
+       drawer opens along +x. Metres. Each drawer is a child of the carcass and slides on its
+       joint; clearance, not a contact filter, keeps drawers off the carcass and each other. Its jointpos sensor reads how far it is open,
        served by a viam-labs:mujoco-sim:sensor. Handle heights and the 35 mm bar standoff are
        mirrored in dmp_skill.py (HANDLE_Z_MM, HANDLE_OUT_MM). -->
   <default>

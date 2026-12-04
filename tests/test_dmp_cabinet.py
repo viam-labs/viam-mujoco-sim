@@ -25,15 +25,21 @@ def test_cabinet_loads_as_a_scene():
 def test_three_drawers_with_sensors_and_handles():
     m, data = model()
     mujoco.mj_forward(m, data)
-    carcass = m.body("carcass").id
     for i, z in enumerate(HANDLE_Z_M):
         joint = m.joint(f"drawer_{i}")
         assert joint.type == mujoco.mjtJoint.mjJNT_SLIDE
         assert np.allclose(joint.range, [0.0, 0.25])
-        # a child of the carcass, so MuJoCo's parent/child filter drops their contacts
-        assert m.body_parentid[m.body(f"drawer_{i}").id] == carcass
         m.sensor(f"drawer_{i}_open")  # KeyError if missing
         assert np.allclose(data.site(f"drawer_{i}_handle").xpos, [HANDLE_OUT_M, 0.0, z])
+
+
+def test_drawers_touch_nothing_closed_or_open():
+    m, data = model()
+    for q in (0.0, 0.25):
+        for i in range(3):
+            data.joint(f"drawer_{i}").qpos[0] = q
+        mujoco.mj_forward(m, data)
+        assert data.ncon == 0
 
 
 def test_a_pulled_drawer_slides_out_alone():
