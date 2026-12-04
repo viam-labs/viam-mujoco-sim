@@ -49,7 +49,10 @@ def demo_waypoints() -> dict[str, list[list[float]]]:
     bad = {ph: p.summary() for ph, p in plans.items() if not p.ok}
     if bad:
         raise SystemExit(f"the scripted demo fails its own checks: {bad}")
-    return {ph: d.waypoints_deg(p.q) for ph, p in plans.items()}
+    return {
+        ph: d.waypoints_deg(p.q, d.WAYPOINT_STRIDE if ph == "approach" else w.PLAYBACK_STRIDE)
+        for ph, p in plans.items()
+    }
 
 
 async def record(address: str, key_id: str, key: str) -> dict:
@@ -106,17 +109,22 @@ async def record(address: str, key_id: str, key: str) -> dict:
             marks["wipe_end_t"] = time.monotonic() - t0
         finally:
             done.set()
-            await asyncio.gather(*tasks)
+            errs = await asyncio.gather(*tasks, return_exceptions=True)
+        for e in errs:
+            if isinstance(e, BaseException):
+                raise e
         await wiper.open()  # its 20 mm retraction lifts the pad off the table
     finally:
         await robot.close()
     held = [c for t, c in comp if marks["wipe_start_t"] <= t <= marks["wipe_end_t"]]
+    if not held:
+        raise SystemExit("no compression samples were taken during the wipe")
     return {
         "t": ts,
         "pose": rows,
         **{k: round(v, 4) for k, v in marks.items()},
         "start_joints_deg": np.degrees(d.READY_Q).tolist(),
-        "compression_mm": [round(min(held), 2), round(max(held), 2)] if held else None,
+        "compression_mm": [round(min(held), 2), round(max(held), 2)],
     }
 
 

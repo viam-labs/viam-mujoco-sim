@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import sys
 import time
@@ -39,7 +40,10 @@ import wipe_skill as w
 from kinematics import Chain, matrix_to_ov
 
 METHODS = ("dmp", "naive", "constrained")
-LINE_TOL_MM, ORIENT_TOL_DEG = 2.0, 1.0  # constrained: 5 deg across the 100 mm pad is 8.7 mm of tilt
+LINE_TOL_MM, ORIENT_TOL_DEG = (
+    2.0,
+    1.0,
+)  # constrained: 1 deg is loose enough to plan; 5 deg across the 100 mm pad would be 8.7 mm of tilt
 # Frame-name pairs the planner may let touch: the wiper's served geometry against the table top.
 # Confirmed on the machine (Task 8); fill in before running the planner methods.
 ALLOWED: list[tuple[str, str]] = []
@@ -78,11 +82,11 @@ def build_cases(demo_path: Path = w.DEMO_FILE) -> list[dict]:
                 "safe": all(plans[n].ok for n in names),
                 "checks": {n: plans[n].summary() for n in names},
                 "approach_deg": d.waypoints_deg(plans["approach"].q),
-                "press_deg": d.waypoints_deg(plans["press"].q),
+                "press_deg": d.waypoints_deg(plans["press"].q, w.PLAYBACK_STRIDE),
                 "corners_world": corners_world,
             }
             if m == "dmp":
-                c["wipe_deg"] = d.waypoints_deg(plans["wipe"].q)
+                c["wipe_deg"] = d.waypoints_deg(plans["wipe"].q, w.PLAYBACK_STRIDE)
                 c["plan_s"] = round(plan_s, 3)
             cases.append(c)
     return cases
@@ -246,14 +250,19 @@ async def run_on_machine(
                             )
                             legs.append(round(time.monotonic() - tm, 2))
                             plan_s += legs[-1]
+                    exec_s = time.monotonic() - t0
                 finally:
                     stop.set()
-                    await asyncio.gather(*tasks)
-                exec_s = time.monotonic() - t0
+                    errs = await asyncio.gather(*tasks, return_exceptions=True)
+                for e in errs:  # reached only if the wipe succeeded: don't mask its error
+                    if isinstance(e, BaseException):
+                        raise e
                 cells = set()
                 for _, r in touched_s:
                     cells |= w.touched(r)
                 cs = [v for _, v in comp]
+                if not cs:
+                    raise RuntimeError("no compression samples were taken during the wipe")
                 if images is not None:
                     imgs, _ = await Camera.from_robot(robot, "scene-cam").get_images()
                     (images / f"{c['name'].replace('/', '_')}.jpg").write_bytes(imgs[0].data)
@@ -272,6 +281,8 @@ async def run_on_machine(
                 print(c["name"], measured[c["name"]], flush=True)
             except Exception as e:
                 measured[c["name"]] = {"error": str(e)}
+                with contextlib.suppress(Exception):
+                    await wiper.open()  # best effort: leave the pad retracted
                 print(c["name"], "failed:", e, flush=True)
     finally:
         await robot.close()

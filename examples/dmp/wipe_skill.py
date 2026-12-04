@@ -47,6 +47,10 @@ RAMP_S = (
 )
 APPROACH_S, PRESS_S = 3.0, 1.0
 N_WEIGHTS = 50
+# The module's MoveThroughJointPositions sends one waypoint per 20 ms sim tick at least (arm.py
+# _densify, capped by max_joint_deg_s), ignoring the waypoints' spacing: so send every 20 ms point,
+# or the wipe plays faster than planned. The drawer example's 0.1 s stride is kept for approach.
+PLAYBACK_STRIDE = round(0.02 / d.DT_S)
 TOUCH_N = 0.3  # about half the force on each contact of a pressed pad box
 COMPRESSION_MM = (3.0, 17.0)  # contact held while the pad's compression stays in this band
 STOP_MM_S = 5.0

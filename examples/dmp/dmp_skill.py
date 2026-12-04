@@ -344,10 +344,10 @@ def plan_phases(chain: Chain, trajs: dict[str, Trajectory], scene: Scene, cabine
     return plans
 
 
-def waypoints_deg(q: np.ndarray) -> list[list[float]]:
-    """Every WAYPOINT_STRIDE-th point and the last, in degrees, dropping repeats (the recording's
+def waypoints_deg(q: np.ndarray, stride: int = WAYPOINT_STRIDE) -> list[list[float]]:
+    """Every stride-th point and the last, in degrees, dropping repeats (the recording's
     dwell while the gripper closes)."""
-    idx = list(range(WAYPOINT_STRIDE, len(q), WAYPOINT_STRIDE))
+    idx = list(range(stride, len(q), stride))
     if not idx or idx[-1] != len(q) - 1:
         idx.append(len(q) - 1)
     out: list[np.ndarray] = []

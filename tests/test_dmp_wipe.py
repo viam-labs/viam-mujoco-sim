@@ -188,3 +188,21 @@ def test_score_rows():
     }
     row = s.score(cases, measured)["rows"][0]
     assert row["coverage_pct"] == 50.0 and row["overspill"] == 1 and row["contact_held"]
+
+
+def test_wipe_playback_joint_steps_stay_under_the_module_cap(rec, tmp_path):
+    """The module moves at most 1.2 deg per 20 ms tick (60 deg/s): a waypoint every 20 ms must not
+    ask for more, or the module clamps the step and the wipe plays slower than planned."""
+    import json
+
+    import wipe_sweep as s
+
+    path = tmp_path / "demo.json"
+    path.write_text(json.dumps(rec))
+    worst = 0.0
+    for c in s.build_cases(path):
+        if c["method"] == "dmp":
+            q = np.array(c["wipe_deg"])
+            worst = max(worst, float(np.abs(np.diff(q, axis=0)).max()))
+    print("max wipe joint step deg per waypoint:", worst)
+    assert worst < 1.2
