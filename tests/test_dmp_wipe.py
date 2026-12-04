@@ -67,3 +67,52 @@ def test_demo_wipe_is_the_200_mm_zigzag(rec):
 def test_lane_spacing_passes_the_pad_only_on_the_tallest_patches():
     over = [(wd, h) for wd, h in w.PATCHES if h / (w.LANES - 1) > w.PAD_ACROSS_MM]
     assert over == [(400, 360), (200, 360)]
+
+
+@pytest.fixture(scope="module")
+def skill(rec):
+    return w.fit(*w.load_wipe(rec))
+
+
+def test_scale_one_reproduces_the_demo(rec, skill):
+    _, p = w.load_wipe(rec)
+    y = w.rollout(skill, 200, 200)
+    n = min(len(y), len(p))
+    assert np.abs(y[:n] - p[:n]).max() < 5.0
+
+
+@pytest.mark.parametrize("wd,h", w.PATCHES)
+def test_scaling_resizes_the_path_exactly(skill, wd, h):
+    """The DMP is linear in start, goal and weights: at the demo's duration, scaling all three
+    resizes the path."""
+    base = w.rollout(skill, 200, 200)
+    y = w.rollout(skill, wd, h, duration_s=skill.duration_s)
+    assert np.abs(y - base * [wd / 200, h / 200, 1]).max() < 1e-6
+
+
+def _at_phase(path, n=200):
+    s = np.linspace(0, 1, len(path))
+    return np.column_stack([np.interp(np.linspace(0, 1, n), s, path[:, i]) for i in range(3)])
+
+
+@pytest.mark.parametrize("wd,h", w.PATCHES)
+def test_a_longer_duration_keeps_the_path(skill, wd, h):
+    """Stretching the duration with the path length moves the path little, compared at equal phase."""
+    fixed = w.rollout(skill, wd, h, duration_s=skill.duration_s)
+    timed = w.rollout(skill, wd, h)
+    assert np.abs(_at_phase(timed) - _at_phase(fixed)).max() < 2.0
+
+
+@pytest.mark.parametrize("wd,h", w.PATCHES)
+def test_scaled_rollout_passes_near_every_corner(skill, wd, h):
+    y = w.rollout(skill, wd, h)
+    for c in w.corners(wd, h):
+        assert np.linalg.norm(y[:, :2] - c, axis=1).min() < 10.0, c
+
+
+def test_every_patch_plans_safe(chain, skill):
+    scene = w.cell_scene()
+    for wd, h in w.PATCHES:
+        plans = w.plan_patch(chain, skill, scene, wd, h)
+        bad = {ph: p.summary() for ph, p in plans.items() if not p.ok}
+        assert not bad, ((wd, h), bad)

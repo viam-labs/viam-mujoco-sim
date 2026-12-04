@@ -13,14 +13,17 @@ Positions are mm and orientations rotation matrices, as in kinematics.py and dmp
 
 from __future__ import annotations
 
+import copy
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pytransform3d.rotations as pr
+from movement_primitives.dmp import DMP
 
 import dmp_skill as d
-from kinematics import Chain
+from kinematics import Box, Chain, Scene
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "wipe.json"
@@ -155,3 +158,66 @@ def load_wipe(rec: dict) -> tuple[np.ndarray, np.ndarray]:
     """The recording's pressed segment in the patch frame: (t from 0 (n,), p (n, 3) mm)."""
     seg = d.segment(rec, rec["wipe_start_t"], rec["wipe_end_t"])
     return seg.t, seg.p_mm - patch_to_world(np.zeros((1, 3)))[0]
+
+
+# --- the skill -------------------------------------------------------------------------------
+
+
+@dataclass
+class WipeSkill:
+    dmp: DMP
+    start: np.ndarray  # patch frame, mm
+    goal: np.ndarray
+    duration_s: float
+
+
+def fit(t: np.ndarray, p: np.ndarray) -> WipeSkill:
+    dmp = DMP(n_dims=3, execution_time=float(t[-1]), dt=d.DT_S, n_weights_per_dim=N_WEIGHTS)
+    dmp.imitate(t, p)
+    return WipeSkill(dmp, p[0].copy(), p[-1].copy(), float(t[-1]))
+
+
+def rollout(skill: WipeSkill, w: float, h: float, duration_s: float | None = None) -> np.ndarray:
+    """The wipe for a w x h patch, in the patch frame (n, 3), at d.DT_S. Weights, start and goal are
+    scaled per axis by hand (see the module docstring); the duration by path length unless given."""
+    s = np.array([w / DEMO_W_MM, h / DEMO_H_MM, 1.0])
+    dmp = copy.deepcopy(skill.dmp)
+    if duration_s is None:
+        duration_s = skill.duration_s * path_length(w, h) / path_length(DEMO_W_MM, DEMO_H_MM)
+    dmp.execution_time_ = duration_s  # its setter rebuilds the forcing term and keeps the weights
+    dmp.forcing_term.weights_ *= s[:, None]
+    dmp.configure(start_y=skill.start * s, goal_y=skill.goal * s)
+    _, y = dmp.open_loop()
+    return y
+
+
+def cell_scene() -> Scene:
+    """The floor and the table (top and pedestal as one box from the floor to the surface). The
+    wiper is the scene's gripper capsule: 20 mm long, 50 mm radius, the housing and the pad's width;
+    pressed, its end is 10 mm above the surface. The pad itself touches the table by design."""
+    o = table_origin()
+    m = 50.0
+    table = Box(
+        "table", o + [-m, -m, -o[2]], o + [GRID_COLS * CELL_MM + m, GRID_ROWS * CELL_MM + m, 0.0]
+    )
+    floor = Box("floor", np.array([-2000.0, -2000.0, -50.0]), np.array([2000.0, 2000.0, 0.0]))
+    return Scene(
+        [floor, table],
+        gripper_length_mm=20.0,
+        gripper_radius_mm=50.0,
+        skip_links=("base_link", "shoulder_link"),
+    )
+
+
+def plan_patch(
+    chain: Chain, skill: WipeSkill, scene: Scene, w: float, h: float
+) -> dict[str, d.Plan]:
+    """Joint plans from ready: approach, press, wipe; each seeded where the last ended."""
+    approach, press = approach_and_press(chain)
+    y = rollout(skill, w, h)
+    wipe = d.Trajectory(np.arange(len(y)) * d.DT_S, patch_to_world(y), [R_TOOL] * len(y))
+    plans, q = {}, d.READY_Q
+    for name, traj in (("approach", approach), ("press", press), ("wipe", wipe)):
+        plans[name] = d.plan_joints(chain, traj, q, scene)
+        q = plans[name].q[-1]
+    return plans
