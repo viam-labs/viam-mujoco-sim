@@ -44,9 +44,12 @@ LINE_TOL_MM, ORIENT_TOL_DEG = (
     2.0,
     1.0,
 )  # constrained: 1 deg is loose enough to plan; 5 deg across the 100 mm pad would be 8.7 mm of tilt
-# Frame-name pairs the planner may let touch: the wiper's served geometry against the table top.
-# Confirmed on the machine (Task 8); fill in before running the planner methods.
-ALLOWED: list[tuple[str, str]] = []
+# Frame-name pairs the planner may let touch: the extended (":closed") copies of the wiper's pad
+# against the table top. Names as the machine reports them (`<component>:<geom>[:open|:closed]`):
+# without these every pressed goal fails on "table:top and wiper:pad_plate:closed".
+ALLOWED: list[tuple[str, str]] = [
+    (f"wiper:{g}:closed", "table:top") for g in ["pad_plate", *(f"pad_{i}" for i in range(15))]
+]
 
 
 def build_cases(demo_path: Path = w.DEMO_FILE) -> list[dict]:
