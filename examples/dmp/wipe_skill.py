@@ -161,9 +161,15 @@ def scripted_recording(chain: Chain) -> dict:
 
 
 def load_wipe(rec: dict) -> tuple[np.ndarray, np.ndarray]:
-    """The recording's pressed segment in the patch frame: (t from 0 (n,), p (n, 3) mm)."""
+    """The recording's pressed segment in the patch frame: (t from 0 (n,), p (n, 3) mm).
+
+    z is set to 0, the commanded pressed height. The recording measures where the flange was, and
+    the pad's 30-40 N push lifts the arm about 6 mm on the sim; fitting that would command the
+    flange 6 mm higher, where the same push lifts it again and the pad barely touches."""
     seg = d.segment(rec, rec["wipe_start_t"], rec["wipe_end_t"])
-    return seg.t, seg.p_mm - patch_to_world(np.zeros((1, 3)))[0]
+    p = seg.p_mm - patch_to_world(np.zeros((1, 3)))[0]
+    p[:, 2] = 0.0
+    return seg.t, p
 
 
 # --- the skill -------------------------------------------------------------------------------

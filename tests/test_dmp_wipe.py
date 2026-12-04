@@ -206,3 +206,11 @@ def test_wipe_playback_joint_steps_stay_under_the_module_cap(rec, tmp_path):
             worst = max(worst, float(np.abs(np.diff(q, axis=0)).max()))
     print("max wipe joint step deg per waypoint:", worst)
     assert worst < 1.2
+
+
+def test_load_wipe_commands_the_pressed_height(rec):
+    """A recording whose flange sat higher than commanded (the arm gives under the pad's push)
+    still fits a wipe at the pressed height."""
+    lifted = {**rec, "pose": [row[:2] + [row[2] + 6.0] + row[3:] for row in rec["pose"]]}
+    _, p = w.load_wipe(lifted)
+    assert np.abs(p[:, 2]).max() == 0.0
