@@ -19,4 +19,4 @@ registry one from the [main README](../README.md#getting-started). Run scripts f
 | [mobile-pick](mobile-pick/) | `husky-ur5e.json` | `mobile_pick.py`, `sensor_check.py` | A UR5e riding a Husky between two tables |
 | [aloha-handover](aloha-handover/) | `aloha-handover.json` | `aloha_handover.py` | The ALOHA: two arms from one robot file pass a block across a table |
 | [tiago-pick](tiago-pick/) | `tiago-pick.json` | `tiago_pick.py` | A TIAGo++ carries a block from a low table to a shelf |
-| [dmp](dmp/) | `ur5e-dmp.json` | `dmp_sweep.py` | A UR5e learns a dynamic motion primitive from one demo and replays it to 20 new goal poses |
+| [dmp](dmp/) | `drawers.json` | `dmp_sweep.py` | A UR5e opens 9 drawers in 3 turned cabinets from one recorded demo: a DMP reach plus the demo's pull carried onto each handle |
