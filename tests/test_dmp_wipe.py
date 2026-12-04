@@ -138,4 +138,18 @@ def test_count_stops():
     x = np.where(t < 1, 100 * t, np.where(t < 1.5, 100.0, 100 + 100 * (t - 1.5)))
     p = np.column_stack([x, np.zeros_like(x), np.zeros_like(x)])
     assert w.count_stops(t, p) == 1
+    # rest at the start and a hold at the end don't count
+    x = np.interp(t, [0, 0.5, 1.5, 2.0, 2.5, 2.9, 3.0], [0, 0, 100, 100, 200, 300, 300])
+    p = np.column_stack([x, 0 * x, 0 * x])
+    assert w.count_stops(t, p) == 1
+    # repeated timestamps and too few samples don't break it
+    assert w.count_stops(np.repeat(t, 2), np.repeat(p, 2, axis=0)) == 1
+    assert w.count_stops(t[:3], p[:3]) == 0
+    assert w.count_stops(t[:1], p[:1]) == 0
     assert w.count_stops(t, np.column_stack([100 * t, 0 * t, 0 * t])) == 0
+
+
+@pytest.mark.parametrize("wd,h", w.PATCHES)
+def test_timed_rollout_duration_follows_path_length(skill, wd, h):
+    want = skill.duration_s * w.path_length(wd, h) / w.path_length(200, 200)
+    assert abs(len(w.rollout(skill, wd, h)) * w.d.DT_S - want) < 3 * w.d.DT_S

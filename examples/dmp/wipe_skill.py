@@ -181,7 +181,9 @@ def fit(t: np.ndarray, p: np.ndarray) -> WipeSkill:
 
 def rollout(skill: WipeSkill, w: float, h: float, duration_s: float | None = None) -> np.ndarray:
     """The wipe for a w x h patch, in the patch frame (n, 3), at d.DT_S. Weights, start and goal are
-    scaled per axis by hand (see the module docstring); the duration by path length unless given."""
+    scaled per axis by hand (see the module docstring); the duration follows the total path length
+    unless given. x and y scale separately, so the speed isn't constant: on 400 x 200 the lanes run
+    at about 111 mm/s and the steps between them at about 56 mm/s."""
     s = np.array([w / DEMO_W_MM, h / DEMO_H_MM, 1.0])
     dmp = copy.deepcopy(skill.dmp)
     if duration_s is None:
@@ -245,14 +247,21 @@ def touched(readings: dict[str, float]) -> set[str]:
 def coverage(touched_cells: set[str], w: float, h: float) -> tuple[float, int]:
     """(% of the patch's cells touched, cells touched outside it)."""
     inside = patch_cells(w, h)
+    assert inside, "patch smaller than one cell"
     return 100.0 * len(touched_cells & inside) / len(inside), len(touched_cells - inside)
 
 
 def count_stops(t: np.ndarray, p: np.ndarray) -> int:
-    """Times the flange speed fell below STOP_MM_S after first moving, ignoring the final rest.
-    Speed over 0.1 s windows, so 50 Hz sampling jitter doesn't count."""
+    """Times the flange speed fell below STOP_MM_S between moving and moving again; leading and
+    trailing rest are ignored. Speed over 0.1 s windows, so 50 Hz sampling jitter doesn't count."""
     t, p = np.asarray(t, float), np.asarray(p, float)
+    t, i = np.unique(t, return_index=True)  # sorted, no repeated timestamps
+    p = p[i]
+    if len(t) < 2:
+        return 0
     lag = max(1, round(0.1 / np.median(np.diff(t))))
+    if len(t) < lag + 1:
+        return 0
     v = np.linalg.norm(p[lag:] - p[:-lag], axis=1) / (t[lag:] - t[:-lag])
     moving = v >= STOP_MM_S
     if not moving.any():
