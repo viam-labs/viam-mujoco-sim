@@ -1,0 +1,60 @@
+{
+  "modules": [
+    { "type": "local", "name": "mujoco-sim", "executable_path": "/ABSOLUTE/PATH/TO/viam-mujoco-sim/run.sh" }
+  ],
+  "components": [
+    { "name": "sim-world", "api": "rdk:component:generic", "model": "viam-labs:mujoco-sim:world", "attributes": {} },
+    {
+      "name": "arm", "api": "rdk:component:arm", "model": "viam-labs:mujoco-sim:arm",
+      "frame": { "parent": "world" },
+      "attributes": { "world": "sim-world", "asset": "ur5e", "max_joint_deg_s": 60, "max_joint_deg_s2": 120 }
+    },
+    {
+      "name": "gripper", "api": "rdk:component:gripper", "model": "viam-labs:mujoco-sim:gripper",
+      "frame": { "parent": "arm", "translation": { "x": 0, "y": 0, "z": 155.8 } },
+      "attributes": { "world": "sim-world", "arm": "arm", "asset": "robotiq_2f85" }
+    },
+    {
+      "name": "cabinet-left", "api": "rdk:component:generic", "model": "viam-labs:mujoco-sim:scene",
+      "frame": {
+        "parent": "world",
+        "translation": { "x": 574.5, "y": 482.1, "z": 0 },
+        "orientation": { "type": "ov_degrees", "value": { "x": 0, "y": 0, "z": 1, "th": -140 } }
+      },
+      "attributes": { "world": "sim-world", "mjcf": "/ABSOLUTE/PATH/TO/viam-mujoco-sim/examples/dmp/cabinet.xml" }
+    },
+    {
+      "name": "cabinet-center", "api": "rdk:component:generic", "model": "viam-labs:mujoco-sim:scene",
+      "frame": {
+        "parent": "world",
+        "translation": { "x": 750, "y": 0, "z": 0 },
+        "orientation": { "type": "ov_degrees", "value": { "x": 0, "y": 0, "z": 1, "th": 180 } }
+      },
+      "attributes": { "world": "sim-world", "mjcf": "/ABSOLUTE/PATH/TO/viam-mujoco-sim/examples/dmp/cabinet.xml" }
+    },
+    {
+      "name": "cabinet-right", "api": "rdk:component:generic", "model": "viam-labs:mujoco-sim:scene",
+      "frame": {
+        "parent": "world",
+        "translation": { "x": 574.5, "y": -482.1, "z": 0 },
+        "orientation": { "type": "ov_degrees", "value": { "x": 0, "y": 0, "z": 1, "th": 140 } }
+      },
+      "attributes": { "world": "sim-world", "mjcf": "/ABSOLUTE/PATH/TO/viam-mujoco-sim/examples/dmp/cabinet.xml" }
+    },
+    { "name": "cabinet-left-drawers", "api": "rdk:component:sensor", "model": "viam-labs:mujoco-sim:sensor",
+      "attributes": { "world": "sim-world", "source": "cabinet-left" } },
+    { "name": "cabinet-center-drawers", "api": "rdk:component:sensor", "model": "viam-labs:mujoco-sim:sensor",
+      "attributes": { "world": "sim-world", "source": "cabinet-center" } },
+    { "name": "cabinet-right-drawers", "api": "rdk:component:sensor", "model": "viam-labs:mujoco-sim:sensor",
+      "attributes": { "world": "sim-world", "source": "cabinet-right" } },
+    {
+      "name": "scene-cam", "api": "rdk:component:camera", "model": "viam-labs:mujoco-sim:camera",
+      "frame": { "parent": "world", "translation": { "x": -700, "y": -1100, "z": 1300 } },
+      "attributes": { "world": "sim-world", "target": [0.55, 0, 0.35], "width": 1280, "height": 720 }
+    }
+  ],
+  "services": [
+    { "name": "world-state", "api": "rdk:service:world_state_store", "model": "viam-labs:mujoco-sim:world_state",
+      "attributes": { "world": "sim-world" } }
+  ]
+}
