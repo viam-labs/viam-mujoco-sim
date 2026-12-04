@@ -83,7 +83,8 @@ def score(cases: list[dict], measured: dict[str, dict]) -> dict:
             mm = m.get("opened_mm")
             row["opened_mm"] = mm
             row["holding"] = m.get("holding")
-            row["error"] = m.get("error")
+            if m.get("error"):
+                row["error"] = m["error"]
             row["opened"] = mm is not None and mm >= OPENED_MIN_MM
             row["held"] = mm is not None and abs(mm - d.PULL_MM) <= HELD_TOL_MM
             if mm is None:
@@ -95,6 +96,7 @@ def score(cases: list[dict], measured: dict[str, dict]) -> dict:
         "run": sum("opened_mm" in r for r in rows),
         "opened": sum(bool(r.get("opened")) for r in rows),
         "held": sum(bool(r.get("held")) for r in rows),
+        "failed": sum(bool(r.get("error")) for r in rows),
     }
     return {"summary": summary, "rows": rows}
 
@@ -139,6 +141,8 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
                 await play(c, "move_in")
                 await gripper.grab()
                 holding = await d.wait_holding(gripper)
+                if not holding:
+                    print(c["name"], "warning: the jaw did not close on the handle", flush=True)
                 await play(c, "pull")
                 await asyncio.sleep(0.5)
                 readings = await Sensor.from_robot(robot, f"{c['cabinet']}-drawers").get_readings()
@@ -147,7 +151,8 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
                     imgs, _ = await Camera.from_robot(robot, "scene-cam").get_images()
                     (images / f"{c['cabinet']}_drawer_{c['drawer']}.jpg").write_bytes(imgs[0].data)
                 await gripper.open()
-                await d.wait_released(gripper)
+                if not await d.wait_released(gripper):
+                    print(c["name"], "warning: the jaw did not open within the timeout", flush=True)
                 await play(c, "retreat")
                 measured[c["name"]] = {"opened_mm": opened_mm, "holding": holding}
                 print(c["name"], measured[c["name"]], flush=True)

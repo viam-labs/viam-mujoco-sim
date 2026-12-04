@@ -368,10 +368,11 @@ async def wait_holding(gripper, timeout_s: float = 3.0) -> bool:
 
 
 async def wait_released(gripper, timeout_s: float = 3.0) -> bool:
-    """After Open (which returns at once): poll IsHoldingSomething until the jaw has let go."""
+    """After Open (which returns at once): poll until the jaw is back within 10% of open."""
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:
-        if not (await gripper.is_holding_something()).is_holding_something:
+        m = (await gripper.is_holding_something()).meta
+        if abs(float(m["jaw"]) - float(m["open"])) <= 0.1 * abs(float(m["closed"]) - float(m["open"])):
             return True
         await asyncio.sleep(0.05)
     return False
