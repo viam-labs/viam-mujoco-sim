@@ -4,13 +4,12 @@ bundled grippers, for any gripper."""
 
 from __future__ import annotations
 
-import itertools
 from collections.abc import Callable, Sequence
 
 import mujoco
 import numpy as np
 
-from . import robots
+from . import bases, robots
 
 SETTLE_S = 2.0  # at most; stops early once the moving bodies sit still for QUIET_S
 QUIET_S, QUIET_SPEED = 0.1, 1e-3  # m/s and rad/s
@@ -59,10 +58,7 @@ def settle(
 
 
 def _corners(model: mujoco.MjModel, data: mujoco.MjData, geom: int, flange: np.ndarray) -> np.ndarray:
-    centre, half = model.geom_aabb[geom][:3], model.geom_aabb[geom][3:]
-    local = np.array([centre + half * np.array(s) for s in itertools.product((-1, 1), repeat=3)])
-    world = local @ data.geom_xmat[geom].reshape(3, 3).T + data.geom_xpos[geom]
-    return (world - flange[:3, 3]) @ flange[:3, :3]
+    return (bases.geom_points(model, data, geom) - flange[:3, 3]) @ flange[:3, :3]
 
 
 def _colliding(model: mujoco.MjModel, bodies: set[int]) -> list[int]:

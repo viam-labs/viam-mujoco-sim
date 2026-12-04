@@ -123,6 +123,15 @@ def test_skid_steer_with_ros_axes(tmp_path):
     assert base.izz == pytest.approx(10 * (0.6**2 + 0.4**2) / 12 + 4 * (0.2**2 + 0.25**2 + wheel_izz))
 
 
+def test_a_tilted_mesh_lifts_the_base_by_its_vertices_not_its_box(tmp_path):
+    # A wedge's bounding box sits on its principal axes, tilted against the
+    # floor: its corners reach 33 cm down, its lowest vertex only 8 cm.
+    xml = SKID.replace("<worldbody>", '<asset><mesh name="wedge" vertex="0 0 0  0.3 0 0  0 0.3 0  0 0 0.3"/></asset>\n  <worldbody>').replace(
+        '<geom type="box" size="0.3 0.2 0.05" pos="0 0 0.1" mass="10"/>',
+        '<geom type="box" size="0.3 0.2 0.05" pos="0 0 0.1" mass="10"/>\n      <geom type="mesh" mesh="wedge" pos="0 0 -0.08" mass="0.1"/>')
+    assert infer(tmp_path, xml).lift == pytest.approx(0.1)  # the wheels still reach lowest
+
+
 def test_forward_axis_flips_a_base_that_drives_the_other_way(tmp_path):
     base = infer(tmp_path, SKID, forward_axis="-x")
     assert base.yaw == pytest.approx(-math.pi / 2)
