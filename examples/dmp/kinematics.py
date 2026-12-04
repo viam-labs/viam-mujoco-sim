@@ -8,7 +8,7 @@ degrees, so convert at the edge.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -226,16 +226,20 @@ class Chain:
 
 @dataclass
 class Box:
+    """An oriented box: `lo`..`hi` (mm) in its own frame, which sits at rotation `r`, origin `p`."""
+
     name: str
-    lo: np.ndarray  # mm, world-axis-aligned
+    lo: np.ndarray
     hi: np.ndarray
+    r: np.ndarray = field(default_factory=lambda: np.eye(3))
+    p: np.ndarray = field(default_factory=lambda: np.zeros(3))
 
 
 def _segment_box_distance(a: np.ndarray, b: np.ndarray, box: Box, samples: int = 24) -> float:
-    """Approximate distance from segment ab to an axis-aligned box (0 when inside)."""
+    """Approximate distance from segment ab to a box (0 when inside)."""
     best = np.inf
     for t in np.linspace(0.0, 1.0, samples):
-        x = a + t * (b - a)
+        x = box.r.T @ (a + t * (b - a) - box.p)
         d = np.maximum(np.maximum(box.lo - x, 0.0), x - box.hi)
         best = min(best, float(np.linalg.norm(d)))
     return best
@@ -250,11 +254,15 @@ class Scene:
     gripper_radius_mm: float = 50.0
     skip_links: tuple[str, ...] = ("base_link",)  # the base sits on the table by design
 
-    def clearances(self, chain: Chain, q: np.ndarray) -> dict[str, float]:
-        """Smallest surface clearance (mm) from each obstacle, over every link and the gripper."""
+    def clearances(self, chain: Chain, q: np.ndarray, skip: tuple[str, ...] = ()) -> dict[str, float]:
+        """Smallest surface clearance (mm) from each obstacle not in `skip`, over every link and
+        the gripper."""
         frames = chain.frames(q)
         caps: list[tuple[np.ndarray, np.ndarray, float]] = []
-        for (r, p), link in zip(frames, chain.links):
+        starts = [(np.eye(3), np.zeros(3))]
+        for i, (r, p) in enumerate(frames[:-1]):
+            starts.append((r @ axis_angle(chain.joints[i].axis, q[i]), p))
+        for (r, p), link in zip(starts, chain.links):
             if link.capsule is None or link.name in self.skip_links:
                 continue
             c = link.capsule
@@ -263,16 +271,6 @@ class Scene:
         tip = p_ee + r_ee[:, 2] * self.gripper_length_mm
         caps.append((p_ee, tip, self.gripper_radius_mm))
         out = {}
-        for box in self.boxes:
+        for box in (b for b in self.boxes if b.name not in skip):
             out[box.name] = min(_segment_box_distance(a, b, box) - rad for a, b, rad in caps)
         return out
-
-
-def dmp_cell_scene() -> Scene:
-    """The table and bin of examples/dmp/ur5e-dmp.json, in mm."""
-    return Scene(
-        boxes=[
-            Box("table", np.array([200.0, -600.0, -15.0]), np.array([1000.0, 600.0, 5.0])),
-            Box("bin", np.array([475.0, -425.0, 0.0]), np.array([625.0, -275.0, 80.0])),
-        ]
-    )

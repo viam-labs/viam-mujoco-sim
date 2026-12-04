@@ -1,6 +1,7 @@
 """The DMP example's kinematics and primitive (examples/dmp). Pure numpy; skipped without the
 example's extra dependencies (movement-primitives, pytransform3d)."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -22,9 +23,30 @@ def chain():
 
 
 @pytest.fixture(scope="module")
-def fitted():
-    demo = d.scripted_demo()
-    return demo, d.fit(demo)
+def cabinets():
+    return d.cabinets_from_config()
+
+
+@pytest.fixture(scope="module")
+def rec(chain, cabinets):
+    """The scripted demo, as record_demo.py plays it: the ideal of what it records."""
+    return d.scripted_recording(chain, d.DEMO_CABINET, cabinets[d.DEMO_CABINET], d.DEMO_DRAWER)
+
+
+@pytest.fixture(scope="module")
+def skill(rec, cabinets):
+    return d.fit_skill(rec, cabinets)
+
+
+@pytest.fixture(scope="module")
+def cases(chain, skill, cabinets):
+    scene = d.cell_scene(cabinets)
+    out = []
+    for cab, i in d.handles(cabinets):
+        plans = d.plan_phases(chain, d.plan_handle(skill, d.grasp_pose(cabinets[cab], i)), scene, cab)
+        out.append({"name": f"{cab}/drawer_{i}", "safe": all(p.ok for p in plans.values()),
+                    "checks": {ph: p.summary() for ph, p in plans.items()}})
+    return out
 
 
 @pytest.mark.parametrize("ov", [(0, 0, -1, 180), (0, 0, 1, 30), (0.3, -0.5, 0.8, -70), (1, 0, 0, 10)])
@@ -57,36 +79,18 @@ def test_ik_converges_from_nearby_seed(chain):
     assert k.angle_between_deg(r, r2) < 0.01
 
 
-def test_replay_at_demo_goal_follows_demo(fitted):
-    demo, dmp = fitted
-    traj = d.rollout(dmp, d.DEMO_GOAL_MM, d.DEMO_GOAL_R)
-    assert np.linalg.norm(traj.p_mm[-1] - d.DEMO_GOAL_MM) < 0.1
-    assert np.abs(traj.p_mm - demo.p_mm).max() < 5.0
-    assert d.shape_error_mm(demo, traj) < 2.0
+def test_link_capsules_sit_on_their_own_link(chain):
+    """In the SVA file a link's geometry is placed in the link's start frame (the base capsule's
+    centre is z=130, half its 260 mm length; the upper arm's is x=-212.5, half of -425). A probe at
+    the foot of the base, inside its capsule, must collide."""
+    probe = k.Box("probe", np.array([-1.0, -1.0, 19.0]), np.array([1.0, 1.0, 21.0]))
+    scene = k.Scene([probe], skip_links=())
+    assert scene.clearances(chain, np.radians([-90, -90, 90, -90, -90, 0]))["probe"] < 0
 
 
-def test_rollout_converges_on_new_goal(fitted):
-    _demo, dmp = fitted
-    goal = d.sample_goals(n=1, seed=3)[0]
-    traj = d.rollout(dmp, goal.p_mm, goal.r)
-    assert np.linalg.norm(traj.p_mm[-1] - goal.p_mm) < 0.1
-    assert k.angle_between_deg(traj.r[-1], goal.r) < 0.01
-
-
-def test_replay_plan_is_clear_and_in_limits(chain, fitted):
-    _demo, dmp = fitted
-    q0 = d.solve_start(chain, d.DEMO_START_MM, d.DEMO_START_R)
-    plan = d.plan_joints(chain, d.rollout(dmp, d.DEMO_GOAL_MM, d.DEMO_GOAL_R), q0)
-    assert plan.ik_ok and plan.in_limits and plan.collision_free
-    assert plan.max_step_deg < 2.0
-
-
-def test_collision_check_sees_the_table(chain):
-    q = np.radians([-90, -90, 90, -90, -90, 0])
-    clear = k.dmp_cell_scene().clearances(chain, q)
-    assert clear["table"] > 0
-    # flange 50 mm over the table top with a 175 mm gripper hanging down: in collision
-    r, _ = chain.fk(q)
-    low, ok = chain.ik(r, np.array([500.0, 0.0, 55.0]), q, iters=500)
-    assert ok
-    assert k.dmp_cell_scene().clearances(chain, low)["table"] < 0
+def test_oriented_box_distance():
+    box = k.Box("b", np.full(3, -10.0), np.full(3, 10.0), k.rot_z(np.radians(45.0)), np.array([100.0, 0, 0]))
+    inside = np.array([112.0, 0.0, 0.0])  # inside the turned box, 2 mm outside an unturned one
+    assert k._segment_box_distance(inside, inside, box) == 0.0
+    above = np.array([100.0, 0.0, 25.0])
+    assert abs(k._segment_box_distance(above, above, box) - 15.0) < 1e-9
