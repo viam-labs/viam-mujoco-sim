@@ -50,7 +50,7 @@ GRASP_DEPTH_MM = 15.0
 R_GRASP_LOCAL = rot_y(np.radians(-90.0))  # tool z = -x (into the cabinet), tool x = +z
 PREGRASP_MM = 100.0
 PULL_MM = 200.0
-RETREAT_MM = 100.0
+RETREAT_MM = 50.0  # enough for the fingertips to clear the bar; 100 folds the arm into the floor at drawer 0
 
 # The scripted demonstration record_demo.py plays: which drawer, how long each phase takes, and
 # the reach's arc (it lifts DEMO_ARC_MM at mid-move, like a hand-guided move would).
