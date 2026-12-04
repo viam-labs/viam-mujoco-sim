@@ -39,14 +39,12 @@ def skill(rec, cabinets):
 
 
 @pytest.fixture(scope="module")
-def cases(chain, skill, cabinets):
-    scene = d.cell_scene(cabinets)
-    out = []
-    for cab, i in d.handles(cabinets):
-        plans = d.plan_phases(chain, d.plan_handle(skill, d.grasp_pose(cabinets[cab], i)), scene, cab)
-        out.append({"name": f"{cab}/drawer_{i}", "safe": all(p.ok for p in plans.values()),
-                    "checks": {ph: p.summary() for ph, p in plans.items()}})
-    return out
+def cases(rec, tmp_path_factory):
+    import dmp_sweep as s
+
+    path = tmp_path_factory.mktemp("demo") / "demo.json"
+    path.write_text(json.dumps(rec))
+    return s.build_cases(path)
 
 
 @pytest.mark.parametrize("ov", [(0, 0, -1, 180), (0, 0, 1, 30), (0.3, -0.5, 0.8, -70), (1, 0, 0, 10)])
@@ -173,3 +171,17 @@ def test_home_to_ready_is_clear(chain, cabinets):
 def test_every_handle_plans_safe(cases):
     bad = {c["name"]: c["checks"] for c in cases if not c["safe"]}
     assert not bad, bad
+
+
+def test_sweep_plans_and_scores_every_handle(cases):
+    import dmp_sweep as s
+
+    assert [c["name"] for c in cases] == [f"{c}/drawer_{i}" for c, i in d.handles(d.cabinets_from_config())]
+    assert all(c["safe"] for c in cases)
+    measured = {cases[0]["name"]: {"opened_mm": 197.0, "holding": True},
+                cases[1]["name"]: {"opened_mm": 120.0, "holding": True}}
+    report = s.score(cases, measured)
+    rows = {r["name"]: r for r in report["rows"]}
+    assert rows[cases[0]["name"]]["opened"] and rows[cases[0]["name"]]["held"]
+    assert not rows[cases[1]["name"]]["opened"] and not rows[cases[1]["name"]]["held"]
+    assert report["summary"] == {"handles": 9, "safe": 9, "run": 2, "opened": 1, "held": 1}

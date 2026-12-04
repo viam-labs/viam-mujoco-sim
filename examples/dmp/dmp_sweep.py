@@ -7,21 +7,20 @@
 #     "viam-sdk>=0.85.2",
 # ]
 # ///
-"""Fit a DMP to one demo, replay it at the demo's goal, then sweep 20 new goals on the sim UR5e.
+"""Open all 9 drawers of the cell from one recorded demo (demo_drawer.json), and score each.
 
-    uv run examples/dmp/dmp_sweep.py run <machine address> <api key id> <api key>
+    uv run examples/dmp/dmp_sweep.py run <machine address> <api key id> <api key> [--images DIR]
     uv run examples/dmp/dmp_sweep.py plan  --out plans.json          # no robot: plans and checks
     uv run examples/dmp/dmp_sweep.py score --plans plans.json --measured measured.json
 
-`run` does everything against a machine configured from ur5e-dmp.json: for the replay and each
-goal it moves the arm to the demo's start, plays the planned joint path with
-MoveThroughJointPositions, reads GetEndPosition and GetJointPositions, and scores. `plan` and
-`score` split that in two, for driving the arm from another client (the PoC drove it through the
-Viam MCP server): `measured.json` maps each case name to the GetEndPosition pose
-({x, y, z, oX, oY, oZ, theta}).
+`run` works against a machine configured from drawers.json. For each handle whose plan passes the
+pre-move checks, it resets the world, plays reach and move-in with MoveThroughJointPositions,
+grabs and waits for the jaw to close, pulls, then reads the drawer's sensor. Then it lets go and
+retreats. `plan` and `score` split that in two, for driving the arm from another client:
+`measured.json` maps each handle's name to {"opened_mm": ..., "holding": ...}.
 
-Pass criteria (from the Sim PoC scope): every goal reached within 5 mm and 3 degrees; no
-collisions and no joint-limit hits; shape kept for goals within 200 mm of the demo's goal.
+A handle passes when it is safe (pre-move checks), opened (the drawer reads at least OPENED_MIN_MM)
+and held (the reading is within HELD_TOL_MM of the commanded pull).
 """
 
 from __future__ import annotations
@@ -37,110 +36,80 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import dmp_skill as d
-from kinematics import Chain, angle_between_deg, matrix_to_ov, ov_to_matrix
+from kinematics import Chain, matrix_to_ov
 
-POS_TOL_MM = 5.0
-ROT_TOL_DEG = 3.0
-NEAR_GOAL_MM = 200.0
-# "Visibly close to the demo": RMS shape error under 5% of the demo's 690 mm path. This threshold
-# is the PoC's own choice; the plot and the per-goal numbers are in the write-up.
-SHAPE_TOL_MM = 0.05 * 690.0
-# A joint step larger than this between consecutive 10 ms points means the IK changed
-# configuration (an elbow or wrist flip), so the arm would not follow the Cartesian path.
-FLIP_STEP_DEG = 5.0
-WAYPOINT_STRIDE = 10  # send every 10th point (0.1 s apart) to MoveThroughJointPositions
+OPENED_MIN_MM = 150.0
+HELD_TOL_MM = 25.0
 
 
-def build_cases() -> tuple[list[dict], d.Trajectory]:
+def build_cases(demo_path: Path = d.DEMO_FILE) -> list[dict]:
     chain = Chain()
-    demo = d.scripted_demo()
-    dmp = d.fit(demo)
-    q0 = d.solve_start(chain, d.DEMO_START_MM, d.DEMO_START_R)
-    targets = [("replay", d.DEMO_GOAL_MM, d.DEMO_GOAL_R, 0.0)] + [
-        (f"goal_{g.index:02d}", g.p_mm, g.r, g.offset_mm) for g in d.sample_goals()
-    ]
+    cabinets = d.cabinets_from_config()
+    skill = d.fit_skill(json.loads(Path(demo_path).read_text()), cabinets)
+    scene = d.cell_scene(cabinets)
     cases = []
-    for name, p, r, offset in targets:
-        traj = d.rollout(dmp, p, r)
-        plan = d.plan_joints(chain, traj, q0)
-        idx = list(range(0, len(plan.q), WAYPOINT_STRIDE))
-        if idx[-1] != len(plan.q) - 1:
-            idx.append(len(plan.q) - 1)
+    for cab, i in d.handles(cabinets):
+        grasp = d.grasp_pose(cabinets[cab], i)
+        trajs = d.plan_handle(skill, grasp)
+        plans = d.plan_phases(chain, trajs, scene, cab)
+        clear = [(c, name) for p in plans.values() for name, c in p.min_clearance_mm.items()]
+        closest_mm, closest = min(clear)
+        ox, oy, oz, th = matrix_to_ov(grasp[1])
         cases.append(
             {
-                "name": name,
-                "goal_offset_mm": round(offset, 1),
-                "goal": pose_dict(p, r),
-                "start_joints_deg": np.degrees(q0).round(4).tolist(),
-                "waypoints_deg": np.degrees(plan.q[idx]).round(4).tolist(),
-                "rollout_end_error_mm": float(np.linalg.norm(traj.p_mm[-1] - p)),
-                "shape_error_mm": d.shape_error_mm(demo, traj),
-                "ik_ok": plan.ik_ok,
-                "max_joint_step_deg": plan.max_step_deg,
-                "in_limits": plan.in_limits,
-                "min_clearance_mm": plan.min_clearance_mm,
-                "path_mm": traj.p_mm[::WAYPOINT_STRIDE].round(1).tolist(),
+                "name": f"{cab}/drawer_{i}",
+                "cabinet": cab,
+                "drawer": i,
+                "grasp": {"x": grasp[0][0], "y": grasp[0][1], "z": grasp[0][2], "oX": ox, "oY": oy, "oZ": oz, "theta": th},
+                "start_joints_deg": np.degrees(d.READY_Q).round(4).tolist(),
+                "waypoints_deg": {ph: d.waypoints_deg(p.q) for ph, p in plans.items()},
+                "safe": all(p.ok for p in plans.values()),
+                "checks": {ph: p.summary() for ph, p in plans.items()},
+                "max_joint_step_deg": round(max(p.max_step_deg for p in plans.values()), 2),
+                "min_clearance_mm": round(closest_mm, 1),
+                "closest": closest,
+                "reach_shape_error_mm": round(d.shape_error_mm(skill.demo["reach"], trajs["reach"]), 1),
             }
         )
-    return cases, demo
-
-
-def pose_dict(p: np.ndarray, r: np.ndarray) -> dict:
-    ox, oy, oz, th = matrix_to_ov(r)
-    return {"x": p[0], "y": p[1], "z": p[2], "oX": ox, "oY": oy, "oZ": oz, "theta": th}
-
-
-def pose_from_dict(pose: dict) -> tuple[np.ndarray, np.ndarray]:
-    get = lambda k: float(pose.get(k, 0.0))
-    p = np.array([get("x"), get("y"), get("z")])
-    return p, ov_to_matrix(get("oX"), get("oY"), get("oZ"), get("theta"))
+    return cases
 
 
 def score(cases: list[dict], measured: dict[str, dict]) -> dict:
     rows = []
     for c in cases:
-        gp, gr = pose_from_dict(c["goal"])
-        row = {
-            "name": c["name"],
-            "goal_offset_mm": c["goal_offset_mm"],
-            "shape_error_mm": round(c["shape_error_mm"], 1),
-            "flip": c["max_joint_step_deg"] > FLIP_STEP_DEG or not c["ik_ok"],
-            "limits_ok": c["in_limits"],
-            "collision_free": all(v > 0 for v in c["min_clearance_mm"].values()),
-            "min_clearance_mm": round(min(c["min_clearance_mm"].values()), 1),
-        }
-        if c["name"] in measured:
-            mp, mr = pose_from_dict(measured[c["name"]])
-            row["pos_error_mm"] = round(float(np.linalg.norm(mp - gp)), 2)
-            row["rot_error_deg"] = round(angle_between_deg(mr, gr), 3)
-            row["reached"] = row["pos_error_mm"] <= POS_TOL_MM and row["rot_error_deg"] <= ROT_TOL_DEG
-        near = c["goal_offset_mm"] <= NEAR_GOAL_MM
-        row["shape_ok"] = (c["shape_error_mm"] <= SHAPE_TOL_MM) if near else None
+        row = {k: c[k] for k in ("name", "safe", "min_clearance_mm", "closest", "max_joint_step_deg", "reach_shape_error_mm")}
+        m = measured.get(c["name"])
+        if m is not None:
+            row["opened_mm"] = m["opened_mm"]
+            row["holding"] = m.get("holding")
+            row["opened"] = m["opened_mm"] >= OPENED_MIN_MM
+            row["held"] = abs(m["opened_mm"] - d.PULL_MM) <= HELD_TOL_MM
         rows.append(row)
-    goals = [r for r in rows if r["name"] != "replay"]
     summary = {
-        "goals": len(goals),
-        "reached": sum(bool(r.get("reached")) for r in goals),
-        "collisions": sum(not r["collision_free"] for r in goals),
-        "joint_limit_hits": sum(not r["limits_ok"] for r in goals),
-        "configuration_flips": sum(r["flip"] for r in goals),
-        "near_goals": sum(r["shape_ok"] is not None for r in goals),
-        "near_goals_shape_ok": sum(bool(r["shape_ok"]) for r in goals),
+        "handles": len(rows),
+        "safe": sum(r["safe"] for r in rows),
+        "run": sum("opened_mm" in r for r in rows),
+        "opened": sum(bool(r.get("opened")) for r in rows),
+        "held": sum(bool(r.get("held")) for r in rows),
     }
     return {"summary": summary, "rows": rows}
 
 
 def print_report(report: dict) -> None:
-    cols = ["name", "goal_offset_mm", "pos_error_mm", "rot_error_deg", "shape_error_mm",
-            "min_clearance_mm", "flip", "reached", "shape_ok"]
+    cols = ["name", "safe", "opened_mm", "opened", "held", "min_clearance_mm", "closest",
+            "max_joint_step_deg", "reach_shape_error_mm"]
     print("\t".join(cols))
     for r in report["rows"]:
         print("\t".join(str(r.get(c, "")) for c in cols))
     print(json.dumps(report["summary"], indent=2))
 
 
-async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict]) -> dict:
+async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict], images: Path | None) -> dict:
     from viam.components.arm import Arm, JointPositions
+    from viam.components.camera import Camera
+    from viam.components.generic import Generic
+    from viam.components.gripper import Gripper
+    from viam.components.sensor import Sensor
     from viam.robot.client import RobotClient
 
     opts = RobotClient.Options.with_api_key(api_key=key, api_key_id=key_id)
@@ -148,16 +117,33 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict])
     measured = {}
     try:
         arm = Arm.from_robot(robot, "arm")
+        gripper = Gripper.from_robot(robot, "gripper")
+        world = Generic.from_robot(robot, "sim-world")
+
+        async def play(c: dict, phase: str) -> None:
+            await arm.move_through_joint_positions([JointPositions(values=w) for w in c["waypoints_deg"][phase]])
+
         for c in cases:
+            if not c["safe"]:
+                print(c["name"], "skipped: fails the pre-move checks", c["checks"], flush=True)
+                continue
+            await world.do_command({"command": "reset"})
+            await gripper.open()
             await arm.move_to_joint_positions(JointPositions(values=c["start_joints_deg"]))
-            await arm.move_through_joint_positions(
-                [JointPositions(values=w) for w in c["waypoints_deg"]]
-            )
-            pose = await arm.get_end_position()
-            measured[c["name"]] = {
-                "x": pose.x, "y": pose.y, "z": pose.z,
-                "oX": pose.o_x, "oY": pose.o_y, "oZ": pose.o_z, "theta": pose.theta,
-            }
+            await play(c, "reach")
+            await play(c, "move_in")
+            await gripper.grab()
+            holding = await d.wait_holding(gripper)
+            await play(c, "pull")
+            await asyncio.sleep(0.5)
+            readings = await Sensor.from_robot(robot, f"{c['cabinet']}-drawers").get_readings()
+            opened_mm = round(float(readings[f"drawer_{c['drawer']}_open"]) * 1000.0, 1)
+            if images is not None:
+                imgs, _ = await Camera.from_robot(robot, "scene-cam").get_images()
+                (images / f"{c['cabinet']}_drawer_{c['drawer']}.jpg").write_bytes(imgs[0].data)
+            await gripper.open()
+            await play(c, "retreat")
+            measured[c["name"]] = {"opened_mm": opened_mm, "holding": holding}
             print(c["name"], measured[c["name"]], flush=True)
     finally:
         await robot.close()
@@ -166,12 +152,14 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict])
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--demo", default=str(d.DEMO_FILE))
     sub = ap.add_subparsers(dest="cmd", required=True)
     p_run = sub.add_parser("run")
     p_run.add_argument("address")
     p_run.add_argument("api_key_id")
     p_run.add_argument("api_key")
     p_run.add_argument("--out", default="dmp_results.json")
+    p_run.add_argument("--images", help="directory for one scene-cam frame per handle, after the pull")
     p_plan = sub.add_parser("plan")
     p_plan.add_argument("--out", default="dmp_plans.json")
     p_score = sub.add_parser("score")
@@ -181,7 +169,7 @@ def main() -> None:
     args = ap.parse_args()
 
     if args.cmd == "plan":
-        cases, _ = build_cases()
+        cases = build_cases(Path(args.demo))
         Path(args.out).write_text(json.dumps(cases, indent=1))
         print_report(score(cases, {}))
         return
@@ -189,8 +177,12 @@ def main() -> None:
         cases = json.loads(Path(args.plans).read_text())
         measured = json.loads(Path(args.measured).read_text())
     else:
-        cases, _ = build_cases()
-        measured = asyncio.run(run_on_machine(args.address, args.api_key_id, args.api_key, cases))
+        cases = build_cases(Path(args.demo))
+        images = None
+        if args.images:
+            images = Path(args.images)
+            images.mkdir(parents=True, exist_ok=True)
+        measured = asyncio.run(run_on_machine(args.address, args.api_key_id, args.api_key, cases, images))
     report = score(cases, measured)
     Path(args.out).write_text(json.dumps({"measured": measured, **report}, indent=1))
     print_report(report)
