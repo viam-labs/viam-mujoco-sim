@@ -252,7 +252,7 @@ class Scene:
     boxes: list[Box]
     gripper_length_mm: float = 175.0
     gripper_radius_mm: float = 50.0
-    skip_links: tuple[str, ...] = ("base_link",)  # the base sits on the table by design
+    skip_links: tuple[str, ...] = ("base_link",)  # the base sits on the floor by design
 
     def clearances(self, chain: Chain, q: np.ndarray, skip: tuple[str, ...] = ()) -> dict[str, float]:
         """Smallest surface clearance (mm) from each obstacle not in `skip`, over every link and

@@ -296,6 +296,7 @@ class Plan:
         return {
             "ik_ok": self.ik_ok,
             "in_limits": self.in_limits,
+            "worst_ik_mm": round(self.worst_ik_mm, 2),
             "max_step_deg": round(self.max_step_deg, 2),
             "closest": closest,
             "clearance_mm": round(self.min_clearance_mm[closest], 1),

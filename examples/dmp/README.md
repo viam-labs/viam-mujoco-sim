@@ -114,12 +114,9 @@ One run of all 9 handles:
 - **Reaches start from a ready pose, not from home.** Every run first moves to (-180, -90, 90, -90, -90, 0)
   degrees, the home pose with the base turned to face the cabinets. From the reset home, the world-frame reach
   to the right cabinet would pass over the base axis and IK fails.
-- **The retreat is 50 mm, not 100.** The first sweep, with a 100 mm retreat, opened all 9 drawers. But on all
-  three drawer-0 handles the arm stalled on the retreat's last waypoint: wrist 1 stopped about 31 degrees
-  short, with the arm folded into the floor. The capsule check has no floor contact for the folded wrist and
-  no self-collision check, so it passed the plan. 50 mm is enough for the fingertips to clear the bar.
-- **Each capsule sits in its own link's start frame.** The PR's original [`kinematics.py`](kinematics.py)
-  placed each link's capsule one link too far along the arm. It now uses each link's start frame, as RDK does.
+- **The retreat is 50 mm.** At 100 mm the arm stalls after pulling a bottom drawer: it is folded tight
+  against itself and the floor, which the capsule check (no self-collision, coarse capsules at the wrist)
+  doesn't see. 50 mm is enough for the fingertips to clear the bar.
 - **Placement.** The cabinet fronts are 750 mm from the base at -40, 0 and +40 degrees. The handles are at
   210, 390 and 570 mm; lower than 210 and the wrist reaches the floor.
 - **Drawers are siblings in the MJCF.** Their contacts are not filtered, so the drawer fronts have 10 mm gaps
