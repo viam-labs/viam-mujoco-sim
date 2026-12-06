@@ -262,3 +262,38 @@ One run of 8 patches with all 3 methods. All 24 cases were safe and none failed.
 - **The wiper needs the gimbal.** The arm holds the flange about 0.6 degrees off level under load, and a rigid
   pad unloaded one side.
 - **Playback sends every 2nd 10 ms point** (`PLAYBACK_STRIDE`), so the wipe plays at its recorded speed.
+
+## Through the motion-skills service
+
+[`dmp_sweep.py`](dmp_sweep.py) and [`wipe_sweep.py`](wipe_sweep.py) can run the DMP through a
+`viam-labs:motion-skills:dmp` generic service on the machine instead of locally. The service plans, checks
+and plays the skill itself, using the gripper's geometries as the tool shape. The sweep sends one `run`
+DoCommand per case and scores the result as before.
+
+```sh
+uv run examples/dmp/dmp_sweep.py run <machine address> <api key id> <api key> --service skills
+uv run examples/dmp/dmp_sweep.py run <machine address> <api key id> <api key> --service skills --visual
+uv run examples/dmp/wipe_sweep.py run <machine address> <api key id> <api key> --service skills
+```
+
+- `--service NAME`: the service's name on the machine. `dmp_sweep.py` runs the `drawer_open` skill and
+  `wipe_sweep.py` the `wipe_patch` skill. In `wipe_sweep.py` it replaces the local `dmp` method only; the
+  planner baselines still run through the motion service.
+- `--visual` (`dmp_sweep.py`, needs `--service`): each handle is found with the service's `find` from the
+  reset pose, then run as a pose goal at the found point, with the offset `{x: -5, z: -3}` for the bar's
+  visible front and top.
+
+The machine needs the motion-skills module and the service. The visual sweep also needs the vision services
+(a color detector and a `viam:vision:detections-to-segments` segmenter per camera). Start from the motion-skills
+repo's `examples/`: `sim-drawers.json` for the drawers, with the vision services, and `sim-wipe.json` for the
+wipe. They add to the cell configs here, [`drawers.json`](drawers.json) and [`wipe.json`](wipe.json).
+
+### Results on the sim
+
+| Sweep | Result |
+|---|---|
+| drawer_open, pose goals, 3 cabinets × 3 drawers | 9/9 opened 200 mm and held, min clearance 10 mm with the gripper's geometries (14 capsules) |
+| drawer_open, visual goals (find from the reset pose, offset {x:-5, z:-3}) | 9/9 opened and held; find error 0.9–7.8 mm, mostly along the bar |
+| wipe_patch, 6 patches 120×120 to 400×200 / 300×300 | 6/6 at 100 % coverage, contact held, 0 stops |
+
+Plans take about 2.5 s on the sim.
