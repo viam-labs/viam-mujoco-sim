@@ -49,8 +49,17 @@
       "attributes": { "world": "sim-world", "source": "cabinet-right" } },
     {
       "name": "scene-cam", "api": "rdk:component:camera", "model": "viam-labs:mujoco-sim:camera",
-      "frame": { "parent": "world", "translation": { "x": -700, "y": -1100, "z": 1300 } },
-      "attributes": { "world": "sim-world", "target": [0.55, 0, 0.35], "width": 1280, "height": 720 }
+      "frame": { "parent": "world", "translation": { "x": -700, "y": -1100, "z": 1300 },
+                 "orientation": { "type": "ov_degrees", "value": { "x": 0.6521, "y": 0.5738, "z": -0.4956, "th": -90 } } },
+      "attributes": { "world": "sim-world", "target": [0.55, 0, 0.35], "width": 1280, "height": 720,
+                      "depth": true, "depth_width": 1280, "depth_height": 720 }
+    },
+    {
+      "name": "right-cam", "api": "rdk:component:camera", "model": "viam-labs:mujoco-sim:camera",
+      "frame": { "parent": "world", "translation": { "x": -700, "y": 1100, "z": 1300 },
+                 "orientation": { "type": "ov_degrees", "value": { "x": 0.6521, "y": -0.5738, "z": -0.4956, "th": -90 } } },
+      "attributes": { "world": "sim-world", "target": [0.55, 0, 0.35], "width": 1280, "height": 720,
+                      "depth": true, "depth_width": 1280, "depth_height": 720 }
     }
   ],
   "services": [
