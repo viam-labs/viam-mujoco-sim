@@ -282,6 +282,19 @@ def count_stops(t: np.ndarray, p: np.ndarray) -> int:
     return int(np.sum(inner[:-1] & ~inner[1:]))
 
 
+def wipe_window(p: np.ndarray, start_xy, touch_z: float, away_mm: float = 5.0) -> tuple[int, int] | None:
+    """(first, last) sample indices of the wipe within one run of approach, press, wipe and lift: from
+    the first sample below touch_z that is more than away_mm (in xy) from the start corner, to the
+    last sample below touch_z. The descent at the corner and the rise after the wipe are outside."""
+    p = np.asarray(p, float)
+    low = p[:, 2] < touch_z
+    away = np.linalg.norm(p[:, :2] - np.asarray(start_xy, float), axis=1) > away_mm
+    hit = np.flatnonzero(low & away)
+    if not len(hit):
+        return None
+    return int(hit[0]), int(np.flatnonzero(low)[-1])
+
+
 async def wait_jaw(gripper, end: str, timeout_s: float = 3.0) -> bool:
     """After Grab or Open (which return at once): poll until the pad is within 1 mm of `end`
     ("open" or "closed")."""

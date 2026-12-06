@@ -10,6 +10,7 @@
 """Open all 9 drawers of the cell from one recorded demo (demo_drawer.json), and score each.
 
     uv run examples/dmp/dmp_sweep.py run <machine address> <api key id> <api key> [--images DIR]
+        [--service NAME [--visual]]
     uv run examples/dmp/dmp_sweep.py [--demo demo.json] plan --out plans.json   # no robot: plans and checks
     uv run examples/dmp/dmp_sweep.py score --plans plans.json --measured measured.json
 
@@ -18,6 +19,11 @@ pre-move checks, it resets the world, plays reach and move-in with MoveThroughJo
 grabs and waits for the jaw to close, pulls, then reads the drawer's sensor. Then it lets go and
 retreats. `plan` and `score` split that in two, for driving the arm from another client:
 `measured.json` maps each handle's name to {"opened_mm": ..., "holding": ...}.
+
+With --service NAME, the reach, grasp, pull and retreat run through the motion-skills service
+(skill drawer_open) instead of the joint plans above: the service plans and checks them, so the
+pre-move "safe" flag is ignored. --visual aims at the handle the service finds with its vision
+services, near where the cabinet says it is, instead of at the configured pose.
 
 A handle passes when it is safe (pre-move checks), opened (the drawer reads at least OPENED_MIN_MM)
 and held (the reading is within HELD_TOL_MM of the commanded pull).
@@ -83,6 +89,8 @@ def score(cases: list[dict], measured: dict[str, dict]) -> dict:
             mm = m.get("opened_mm")
             row["opened_mm"] = mm
             row["holding"] = m.get("holding")
+            if m.get("found_mm") is not None:
+                row["found_mm"] = m["found_mm"]
             if m.get("error"):
                 row["error"] = m["error"]
             row["opened"] = mm is not None and mm >= OPENED_MIN_MM
@@ -102,7 +110,7 @@ def score(cases: list[dict], measured: dict[str, dict]) -> dict:
 
 
 def print_report(report: dict) -> None:
-    cols = ["name", "safe", "opened_mm", "opened", "held", "min_clearance_mm", "closest",
+    cols = ["name", "safe", "opened_mm", "opened", "held", "found_mm", "min_clearance_mm", "closest",
             "max_joint_step_deg", "reach_shape_error_mm", "error"]
     print("\t".join(cols))
     for r in report["rows"]:
@@ -110,7 +118,8 @@ def print_report(report: dict) -> None:
     print(json.dumps(report["summary"], indent=2))
 
 
-async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict], images: Path | None) -> dict:
+async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict], images: Path | None,
+                         service: str | None = None, visual: bool = False) -> dict:
     from viam.components.arm import Arm, JointPositions
     from viam.components.camera import Camera
     from viam.components.generic import Generic
@@ -125,18 +134,36 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
         arm = Arm.from_robot(robot, "arm")
         gripper = Gripper.from_robot(robot, "gripper")
         world = Generic.from_robot(robot, "sim-world")
+        svc = Generic.from_robot(robot, service) if service else None
 
         async def play(c: dict, phase: str) -> None:
             await arm.move_through_joint_positions([JointPositions(values=w) for w in c["waypoints_deg"][phase]])
 
         for c in cases:
-            if not c["safe"]:
+            if not svc and not c["safe"]:
                 print(c["name"], "skipped: fails the pre-move checks", c["checks"], flush=True)
                 continue
             try:
                 await world.do_command({"command": "reset"})
                 await gripper.open()
                 await arm.move_to_joint_positions(JointPositions(values=c["start_joints_deg"]))
+                if svc:
+                    pose = {"x": d.HANDLE_OUT_MM, "y": 0.0, "z": d.HANDLE_Z_MM[c["drawer"]]}
+                    # scene-cam sees the left and centre cabinets' handles; the right cabinet's only side-on
+                    # (80 mm off), so right-cam
+                    finder, cam = ("right-finder", "right-cam") if c["cabinet"] == "cabinet-right" else ("handle-finder", "scene-cam")
+                    goal = ({"vision": finder, "camera": cam, "label": "handle", "frame": c["cabinet"], "front": "+x",
+                             "near": pose, "within_mm": 50} if visual else {"pose": {**pose, "o_z": 1}, "frame": c["cabinet"]})
+                    res = await svc.do_command({"run": {"skill": "drawer_open", "goal": goal}})
+                    if not res.get("ok"):
+                        raise RuntimeError(res.get("error") or res.get("failed"))
+                    await asyncio.sleep(0.5)
+                    readings = await Sensor.from_robot(robot, f"{c['cabinet']}-drawers").get_readings()
+                    measured[c["name"]] = {"opened_mm": round(float(readings[f"drawer_{c['drawer']}_open"]) * 1000.0, 1),
+                                           "holding": not res.get("warnings"), "found_mm": res["goal"].get("distance_mm"),
+                                           "retimed": res.get("retimed"), "duration_s": res.get("duration_s")}
+                    print(c["name"], measured[c["name"]], flush=True)
+                    continue
                 await play(c, "reach")
                 await play(c, "move_in")
                 await gripper.grab()
@@ -174,6 +201,8 @@ def main() -> None:
     p_run.add_argument("api_key")
     p_run.add_argument("--out", default="dmp_results.json")
     p_run.add_argument("--images", help="directory for one scene-cam frame per handle, after the pull")
+    p_run.add_argument("--service", help="run through this motion-skills service (skill drawer_open)")
+    p_run.add_argument("--visual", action="store_true", help="with --service: aim at the handle the vision services find")
     p_plan = sub.add_parser("plan")
     p_plan.add_argument("--out", default="dmp_plans.json")
     p_score = sub.add_parser("score")
@@ -191,12 +220,14 @@ def main() -> None:
         cases = json.loads(Path(args.plans).read_text())
         measured = json.loads(Path(args.measured).read_text())
     else:
+        if args.visual and not args.service:
+            raise SystemExit("--visual needs --service")
         cases = build_cases(Path(args.demo))
         images = None
         if args.images:
             images = Path(args.images)
             images.mkdir(parents=True, exist_ok=True)
-        measured = asyncio.run(run_on_machine(args.address, args.api_key_id, args.api_key, cases, images))
+        measured = asyncio.run(run_on_machine(args.address, args.api_key_id, args.api_key, cases, images, args.service, args.visual))
     report = score(cases, measured)
     Path(args.out).write_text(json.dumps({"measured": measured, **report}, indent=1))
     print_report(report)

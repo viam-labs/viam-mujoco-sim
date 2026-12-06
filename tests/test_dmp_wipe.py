@@ -214,3 +214,19 @@ def test_load_wipe_commands_the_pressed_height(rec):
     lifted = {**rec, "pose": [row[:2] + [row[2] + 6.0] + row[3:] for row in rec["pose"]]}
     _, p = w.load_wipe(lifted)
     assert np.abs(p[:, 2]).max() == 0.0
+
+
+def test_wipe_window_covers_only_the_sweep():
+    """A run of approach, press at the corner, wipe and lift: the window is the sweep alone."""
+    start, touch = np.array([300.0, -180.0]), 340.0
+    descent = [[*start, z] for z in np.linspace(500, 325, 20)]  # down to the pressed height at the corner
+    press = [[*start, 325.0]] * 5
+    sweep = [[300 + x, -180.0, 325.0] for x in np.linspace(1, 200, 40)]
+    rise = [[500.0, -180.0, z] for z in np.linspace(345, 500, 20)]
+    p = np.array(descent + press + sweep + rise)
+    i, j = w.wipe_window(p, start, touch)
+    first_away = len(descent) + len(press) + 1  # the sweep's first sample is still within 5 mm of the corner
+    assert i == first_away and p[i, 0] > 300 + 5 and p[i - 1, 0] <= 300 + 5
+    assert j == len(descent) + len(press) + len(sweep) - 1  # the last sample before the rise
+    assert (p[i : j + 1, 2] < touch).all() and p[j + 1, 2] >= touch
+    assert w.wipe_window(np.array(descent + press), start, touch) is None

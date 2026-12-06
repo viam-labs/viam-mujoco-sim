@@ -11,6 +11,7 @@
 
     uv run examples/dmp/wipe_sweep.py [--demo demo_wipe.json] run <machine address> <api key id> <api key>
         [--out wipe_results.json] [--images DIR] [--methods dmp,naive,constrained] [--patches 200x200,...]
+        [--service NAME]
 
 `run` works against a machine configured from wipe.json. Per case it resets the world, extends the
 pad, plays the DMP's approach and press (so every method starts pressed at the same corner), then
@@ -19,6 +20,11 @@ corner of the zigzag in turn (constrained keeps a straight line and the tool ori
 scores the cells the pad touched (coverage of the patch, overspill outside it), whether the pad's
 compression stayed in COMPRESSION_MM, and the stops in the flange's speed. For the planner
 methods plan_s is planning and execution together; the DMP's is rollout + IK + checks, offline.
+
+With --service NAME, only the dmp method runs, through the motion-skills service (skill wipe_patch:
+approach, press and wipe in one move), on the patches the skill's w_mm/h_mm range allows (100-400 x
+100-300; the others are skipped). Stops and compression are then counted over the wipe window only
+(w.wipe_window), taken from the end-position samples.
 """
 
 from __future__ import annotations
@@ -141,7 +147,12 @@ def print_report(report: dict) -> None:
 
 
 async def run_on_machine(
-    address: str, key_id: str, key: str, cases: list[dict], images: Path | None
+    address: str,
+    key_id: str,
+    key: str,
+    cases: list[dict],
+    images: Path | None,
+    service: str | None = None,
 ) -> dict:
     from viam.components.arm import Arm, JointPositions
     from viam.components.camera import Camera
@@ -162,6 +173,7 @@ async def run_on_machine(
         grid = Sensor.from_robot(robot, "table-grid")
         world = Generic.from_robot(robot, "sim-world")
         motion = MotionClient.from_robot(robot, "builtin")
+        svc = Generic.from_robot(robot, service) if service else None
         ox, oy, oz, theta = matrix_to_ov(w.R_TOOL)
 
         async def play(waypoints: list[list[float]]) -> None:
@@ -184,19 +196,21 @@ async def run_on_machine(
             return w.compression_mm((await wiper.is_holding_something()).meta)
 
         for c in cases:
-            if not c["safe"]:
+            if not svc and not c["safe"]:
                 print(c["name"], "skipped: fails the pre-move checks", c["checks"], flush=True)
                 continue
             try:
                 await world.do_command({"command": "reset"})
-                await wiper.grab()
-                if not await w.wait_jaw(wiper, "closed"):
-                    raise RuntimeError("pad did not extend")
+                if not svc:  # the service's grab does the extend
+                    await wiper.grab()
+                    if not await w.wait_jaw(wiper, "closed"):
+                        raise RuntimeError("pad did not extend")
                 await arm.move_to_joint_positions(
                     JointPositions(values=np.degrees(d.READY_Q).tolist())
                 )
-                await play(c["approach_deg"])
-                await play(c["press_deg"])
+                if not svc:
+                    await play(c["approach_deg"])
+                    await play(c["press_deg"])
 
                 stop = asyncio.Event()
                 touched_s, comp, pos = [], [], []
@@ -205,10 +219,18 @@ async def run_on_machine(
                     poll(compression, 20, comp, stop),
                     poll(end_xyz, 50, pos, stop),
                 ]
-                plan_s = c.get("plan_s")
+                plan_s = None if svc else c.get("plan_s")
                 t0 = time.monotonic()
                 try:
-                    if c["method"] == "dmp":
+                    if svc:
+                        # the table frame's origin is the grid corner on the surface
+                        goal = {"pose": {"x": 0, "y": 0, "z": 0, "o_z": 1}, "frame": "table"}
+                        res = await svc.do_command(
+                            {"run": {"skill": "wipe_patch", "goal": goal, "params": {"w_mm": c["w"], "h_mm": c["h"]}}}
+                        )
+                        if not res.get("ok"):
+                            raise RuntimeError(res.get("error") or res.get("failed"))
+                    elif c["method"] == "dmp":
                         await play(c["wipe_deg"])
                     else:
                         constraints = Constraints(
@@ -256,6 +278,16 @@ async def run_on_machine(
                 cells = set()
                 for _, r in touched_s:
                     cells |= w.touched(r)
+                t = np.array([t for t, _ in pos])
+                p = np.array([v for _, v in pos])
+                if svc:  # the run is approach + press + wipe + lift: score the wipe's window
+                    origin = w.table_origin()
+                    win = w.wipe_window(p, origin[:2], origin[2] + 90.0)
+                    if win is None:
+                        raise RuntimeError("the end position never wiped below the touching height")
+                    i, j = win
+                    comp = [(ts, v) for ts, v in comp if t[i] <= ts <= t[j]]
+                    t, p = t[i : j + 1], p[i : j + 1]
                 cs = [v for _, v in comp]
                 if not cs:
                     raise RuntimeError("no compression samples were taken during the wipe")
@@ -263,8 +295,6 @@ async def run_on_machine(
                     imgs, _ = await Camera.from_robot(robot, "scene-cam").get_images()
                     (images / f"{c['name'].replace('/', '_')}.jpg").write_bytes(imgs[0].data)
                 await wiper.open()  # the retraction is the lift
-                t = np.array([t for t, _ in pos])
-                p = np.array([v for _, v in pos])
                 measured[c["name"]] = {
                     "touched": sorted(cells),
                     "compression_mm": [round(min(cs), 2), round(max(cs), 2)],
@@ -297,17 +327,23 @@ def main() -> None:
     p_run.add_argument(
         "--images", help="directory for one scene-cam frame per case, after the wipe"
     )
+    p_run.add_argument("--service", help="run the dmp method through this motion-skills service (skill wipe_patch)")
     p_run.add_argument("--methods", default=",".join(METHODS))
     p_run.add_argument("--patches", help="e.g. 200x200,400x360 (default: all)")
     args = ap.parse_args()
 
-    methods = args.methods.split(",")
+    methods = ["dmp"] if args.service else args.methods.split(",")
     patches = set(args.patches.split(",")) if args.patches else None
     cases = [
         c
         for c in build_cases(Path(args.demo))
         if c["method"] in methods and (patches is None or f"{c['w']}x{c['h']}" in patches)
     ]
+    if args.service:
+        for c in cases:
+            if not (100 <= c["w"] <= 400 and 100 <= c["h"] <= 300):
+                print(f"{c['name']} skipped: outside the skill's 100-400 x 100-300 range", flush=True)
+        cases = [c for c in cases if 100 <= c["w"] <= 400 and 100 <= c["h"] <= 300]
     if not cases:
         raise SystemExit("no case matches --methods / --patches")
     images = None
@@ -315,7 +351,7 @@ def main() -> None:
         images = Path(args.images)
         images.mkdir(parents=True, exist_ok=True)
     measured = asyncio.run(
-        run_on_machine(args.address, args.api_key_id, args.api_key, cases, images)
+        run_on_machine(args.address, args.api_key_id, args.api_key, cases, images, args.service)
     )
     report = score(cases, measured)
     Path(args.out).write_text(json.dumps({"measured": measured, **report}, indent=1))
