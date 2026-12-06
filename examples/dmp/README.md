@@ -278,20 +278,6 @@ uv run examples/dmp/wipe_sweep.py run <machine address> <api key id> <api key> -
 
 `--skill NAME` on either sweep runs a fitted skill instead of `drawer_open` / `wipe_patch`.
 
-### Recording into a sequence
-
-`record_demo.py` and `record_wipe.py` take `--capture CTL --recorder NAME` (both or neither): the
-capture-control sensor and the recorder sensor. Capture starts after the world reset and the move to
-ready, and a 0.5 s pause lets it run before the arm moves. The scripts' JSON output is unchanged, and
-each prints `capture window: <start> .. <end>`. The drawer sends a `mark` after reach, after move_in and
-after pull, just before the jaw opens (4 phases: reach, move_in, pull, retreat). The wipe sends one after approach and one after
-press (3 phases), and stops capture before the wiper opens. Once the data has synced, fit the skill:
-
-```json
-{"fit": {"sequence": "<id>", "skill": "drawer_rec", "like": "drawer_open",
-         "goal": {"pose": {"x": 35, "y": 0, "z": 390, "o_z": 1}, "frame": "cabinet-center"}}}
-```
-
 - `--service NAME`: the service's name on the machine. `dmp_sweep.py` runs the `drawer_open` skill and
   `wipe_sweep.py` the `wipe_patch` skill. With it, `wipe_sweep.py` runs only the `dmp` method, through the
   service; the planner baselines are skipped.
@@ -303,6 +289,20 @@ The machine needs the motion-skills module and the service. The visual sweep als
 (a color detector and a `viam:vision:detections-to-segments` segmenter per camera). Start from the motion-skills
 repo's `examples/`: `sim-drawers.json` for the drawers, with the vision services, and `sim-wipe.json` for the
 wipe. They add to the cell configs here, [`drawers.json`](drawers.json) and [`wipe.json`](wipe.json).
+
+### Recording into a sequence
+
+`record_demo.py` and `record_wipe.py` take `--capture CTL --recorder NAME` (both or neither): the
+capture-control sensor and the recorder sensor. Capture starts after the world reset and the move to
+ready, and a 0.5 s pause lets it run before the arm moves. The scripts' JSON output is unchanged, and
+each prints `capture window: <start> .. <end>`. The drawer sends a `mark` after reach, after move_in and
+after pull, just before the jaw opens (4 phases: reach, move_in, pull, retreat). The wipe sends one after
+approach and one after press (3 phases), and stops capture before the wiper opens. Once the data has synced, fit the skill:
+
+```json
+{"fit": {"sequence": "<id>", "skill": "drawer_rec", "like": "drawer_open",
+         "goal": {"pose": {"x": 35, "y": 0, "z": 390, "o_z": 1}, "frame": "cabinet-center"}}}
+```
 
 ### Results on the sim
 

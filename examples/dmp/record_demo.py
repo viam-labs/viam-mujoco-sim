@@ -121,11 +121,13 @@ async def record(address: str, key_id: str, key: str, capture: str | None = None
             await asyncio.sleep(0.2)
         finally:
             done.set()
-            await sampler
-            if capture:
-                await ctl.do_command({"stop_capture": True})
-                window.append(datetime.now(timezone.utc))
-                print(f"capture window: {window[0].isoformat()} .. {window[1].isoformat()}", flush=True)
+            try:
+                await sampler
+            finally:
+                if capture:
+                    await ctl.do_command({"stop_capture": True})
+                    window.append(datetime.now(timezone.utc))
+                    print(f"capture window: {window[0].isoformat()} .. {window[1].isoformat()}", flush=True)
     finally:
         await robot.close()
     return {
