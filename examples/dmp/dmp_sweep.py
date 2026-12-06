@@ -23,7 +23,9 @@ retreats. `plan` and `score` split that in two, for driving the arm from another
 With --service NAME, the reach, grasp, pull and retreat run through the motion-skills service
 (skill drawer_open) instead of the joint plans above: the service plans and checks them, so the
 pre-move "safe" flag is ignored. --visual aims at the handle the service finds with its vision
-services, near where the cabinet says it is, instead of at the configured pose.
+services, near where the cabinet says it is, instead of at the configured pose. The handle is found
+first, from the reset pose (where every camera has a clear view; at READY the arm hides the lowest
+side handles), then the arm moves to READY and the skill runs on the found pose.
 
 A handle passes when it is safe (pre-move checks), opened (the drawer reads at least OPENED_MIN_MM)
 and held (the reading is within HELD_TOL_MM of the commanded pull).
@@ -89,8 +91,9 @@ def score(cases: list[dict], measured: dict[str, dict]) -> dict:
             mm = m.get("opened_mm")
             row["opened_mm"] = mm
             row["holding"] = m.get("holding")
-            if m.get("found_mm") is not None:
-                row["found_mm"] = m["found_mm"]
+            for k in ("found_mm", "found_err_mm"):
+                if m.get(k) is not None:
+                    row[k] = m[k]
             if m.get("error"):
                 row["error"] = m["error"]
             row["opened"] = mm is not None and mm >= OPENED_MIN_MM
@@ -110,7 +113,7 @@ def score(cases: list[dict], measured: dict[str, dict]) -> dict:
 
 
 def print_report(report: dict) -> None:
-    cols = ["name", "safe", "opened_mm", "opened", "held", "found_mm", "min_clearance_mm", "closest",
+    cols = ["name", "safe", "opened_mm", "opened", "held", "found_mm", "found_err_mm", "min_clearance_mm", "closest",
             "max_joint_step_deg", "reach_shape_error_mm", "error"]
     print("\t".join(cols))
     for r in report["rows"]:
@@ -147,24 +150,38 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
             try:
                 await world.do_command({"command": "reset"})
                 await gripper.open()
-                await arm.move_to_joint_positions(JointPositions(values=c["start_joints_deg"]))
                 if svc:
                     pose = {"x": d.HANDLE_OUT_MM, "y": 0.0, "z": d.HANDLE_Z_MM[c["drawer"]]}
-                    # scene-cam sees the left and centre cabinets' handles; the right cabinet's only side-on
-                    # (80 mm off), so right-cam
-                    finder, cam = ("right-finder", "right-cam") if c["cabinet"] == "cabinet-right" else ("handle-finder", "scene-cam")
-                    goal = ({"vision": finder, "camera": cam, "label": "handle", "frame": c["cabinet"], "front": "+x",
-                             "near": pose, "within_mm": 50} if visual else {"pose": {**pose, "o_z": 1}, "frame": c["cabinet"]})
+                    found = {}
+                    if visual:
+                        # scene-cam sees the left and centre cabinets' handles; the right cabinet's only side-on
+                        # (80 mm off), so right-cam
+                        finder, cam = ("right-finder", "right-cam") if c["cabinet"] == "cabinet-right" else ("handle-finder", "scene-cam")
+                        # inset_mm: the 7.5 mm-radius bar's visible front layer sits ~5 mm proud of its axis
+                        goal = {"vision": finder, "camera": cam, "label": "handle", "frame": c["cabinet"], "front": "+x",
+                                "near": pose, "within_mm": 50, "inset_mm": 5.0}
+                        # look first, from the reset pose: at READY the arm hides the lowest side handles
+                        fnd = await svc.do_command({"find": {"goal": goal}})
+                        if not fnd.get("ok"):
+                            raise RuntimeError(fnd.get("error") or fnd.get("failed"))
+                        at = fnd["in_frame"]
+                        err = float(np.linalg.norm([at["x"] - pose["x"], at["y"] - pose["y"], at["z"] - pose["z"]]))
+                        found = {"found_mm": fnd["goal"].get("distance_mm"), "found_err_mm": round(err, 1)}
+                        goal = {"pose": {**at, "o_z": 1}, "frame": c["cabinet"]}
+                    else:
+                        goal = {"pose": {**pose, "o_z": 1}, "frame": c["cabinet"]}
+                    await arm.move_to_joint_positions(JointPositions(values=c["start_joints_deg"]))
                     res = await svc.do_command({"run": {"skill": "drawer_open", "goal": goal}})
                     if not res.get("ok"):
                         raise RuntimeError(res.get("error") or res.get("failed"))
                     await asyncio.sleep(0.5)
                     readings = await Sensor.from_robot(robot, f"{c['cabinet']}-drawers").get_readings()
                     measured[c["name"]] = {"opened_mm": round(float(readings[f"drawer_{c['drawer']}_open"]) * 1000.0, 1),
-                                           "holding": not res.get("warnings"), "found_mm": res["goal"].get("distance_mm"),
+                                           "holding": not res.get("warnings"), **found,
                                            "retimed": res.get("retimed"), "duration_s": res.get("duration_s")}
                     print(c["name"], measured[c["name"]], flush=True)
                     continue
+                await arm.move_to_joint_positions(JointPositions(values=c["start_joints_deg"]))
                 await play(c, "reach")
                 await play(c, "move_in")
                 await gripper.grab()
@@ -203,7 +220,7 @@ def main() -> None:
     p_run.add_argument("--out", default="dmp_results.json")
     p_run.add_argument("--images", help="directory for one scene-cam frame per handle, after the pull")
     p_run.add_argument("--service", help="run through this motion-skills service (skill drawer_open)")
-    p_run.add_argument("--visual", action="store_true", help="with --service: aim at the handle the vision services find")
+    p_run.add_argument("--visual", action="store_true", help="with --service: aim at the handle the vision services find, looking from the reset pose first")
     p_plan = sub.add_parser("plan")
     p_plan.add_argument("--out", default="dmp_plans.json")
     p_score = sub.add_parser("score")
