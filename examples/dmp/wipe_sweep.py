@@ -153,6 +153,7 @@ async def run_on_machine(
     cases: list[dict],
     images: Path | None,
     service: str | None = None,
+    skill: str | None = None,
 ) -> dict:
     from viam.components.arm import Arm, JointPositions
     from viam.components.camera import Camera
@@ -227,7 +228,7 @@ async def run_on_machine(
                         # the table frame's origin is the grid corner on the surface
                         goal = {"pose": {"x": 0, "y": 0, "z": 0, "o_z": 1}, "frame": "table"}
                         res = await svc.do_command(
-                            {"run": {"skill": "wipe_patch", "goal": goal, "params": {"w_mm": c["w"], "h_mm": c["h"]}}}
+                            {"run": {"skill": skill or "wipe_patch", "goal": goal, "params": {"w_mm": c["w"], "h_mm": c["h"]}}}
                         )
                         if not res.get("ok"):
                             raise RuntimeError(res.get("error") or res.get("failed"))
@@ -329,10 +330,13 @@ def main() -> None:
         "--images", help="directory for one scene-cam frame per case, after the wipe"
     )
     p_run.add_argument("--service", help="run the dmp method through this motion-skills service (skill wipe_patch)")
+    p_run.add_argument("--skill", default=None, help="with --service: the skill to run (default wipe_patch)")
     p_run.add_argument("--methods", default=",".join(METHODS))
     p_run.add_argument("--patches", help="e.g. 200x200,400x360 (default: all)")
     args = ap.parse_args()
 
+    if args.skill and not args.service:
+        raise SystemExit("--skill needs --service")
     methods = ["dmp"] if args.service else args.methods.split(",")
     patches = set(args.patches.split(",")) if args.patches else None
     cases = [
@@ -353,7 +357,7 @@ def main() -> None:
         images = Path(args.images)
         images.mkdir(parents=True, exist_ok=True)
     measured = asyncio.run(
-        run_on_machine(args.address, args.api_key_id, args.api_key, cases, images, args.service)
+        run_on_machine(args.address, args.api_key_id, args.api_key, cases, images, args.service, args.skill)
     )
     report = score(cases, measured)
     Path(args.out).write_text(json.dumps({"measured": measured, **report}, indent=1))

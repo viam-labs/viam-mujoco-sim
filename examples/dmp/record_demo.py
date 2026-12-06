@@ -10,6 +10,7 @@
 """Record the drawer demonstration on the sim, as a hand-guided recording would be made.
 
     uv run examples/dmp/record_demo.py <machine address> <api key id> <api key> [--out PATH]
+        [--capture CTL --recorder NAME]
 
 Against a machine configured from drawers.json: reset, then play the scripted open of
 cabinet-center's drawer 1 phase by phase (reach, move in, grab, pull, open, retreat). Meanwhile
@@ -25,6 +26,7 @@ import asyncio
 import json
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -48,7 +50,7 @@ def demo_waypoints() -> dict[str, list[list[float]]]:
     return {ph: d.waypoints_deg(p.q) for ph, p in plans.items()}
 
 
-async def record(address: str, key_id: str, key: str) -> dict:
+async def record(address: str, key_id: str, key: str, capture: str | None = None, recorder: str | None = None) -> dict:
     from viam.components.arm import Arm, JointPositions
     from viam.components.generic import Generic
     from viam.components.gripper import Gripper
@@ -69,6 +71,17 @@ async def record(address: str, key_id: str, key: str) -> dict:
         ts: list[float] = []
         rows: list[list[float]] = []
         done = asyncio.Event()
+        window = []
+        if capture:
+            rec, ctl = Sensor.from_robot(robot, recorder), Sensor.from_robot(robot, capture)
+
+            async def mark() -> None:
+                await rec.do_command({"mark": True})
+
+            await rec.do_command({"reset": True})
+            await ctl.do_command({"start_capture": True, "frequency_hz": 50, "tags": ["drawer_open"]})
+            window.append(datetime.now(timezone.utc))
+            await asyncio.sleep(0.5)  # capture runs before the arm moves; the still lead-in is trimmed
         t0 = time.monotonic()
 
         async def sample() -> None:
@@ -86,12 +99,18 @@ async def record(address: str, key_id: str, key: str) -> dict:
         marks = {}
         try:
             await play("reach")
+            if capture:
+                await mark()
             marks["pregrasp_t"] = time.monotonic() - t0
             await play("move_in")
+            if capture:
+                await mark()
             await gripper.grab()
             holding = await d.wait_holding(gripper)
             marks["grasp_t"] = time.monotonic() - t0
             await play("pull")
+            if capture:
+                await mark()
             await asyncio.sleep(0.5)
             opened_mm = float((await drawers.get_readings())[f"drawer_{d.DEMO_DRAWER}_open"]) * 1000.0
             await gripper.open()
@@ -103,6 +122,10 @@ async def record(address: str, key_id: str, key: str) -> dict:
         finally:
             done.set()
             await sampler
+            if capture:
+                await ctl.do_command({"stop_capture": True})
+                window.append(datetime.now(timezone.utc))
+                print(f"capture window: {window[0].isoformat()} .. {window[1].isoformat()}", flush=True)
     finally:
         await robot.close()
     return {
@@ -123,8 +146,12 @@ def main() -> None:
     ap.add_argument("api_key_id")
     ap.add_argument("api_key")
     ap.add_argument("--out", default=str(d.DEMO_FILE))
+    ap.add_argument("--capture", default=None, help="capture-control sensor; records a sequence (with --recorder)")
+    ap.add_argument("--recorder", default=None, help="recorder sensor to send marks to (with --capture)")
     args = ap.parse_args()
-    rec = asyncio.run(record(args.address, args.api_key_id, args.api_key))
+    if bool(args.capture) != bool(args.recorder):
+        raise SystemExit("--capture and --recorder go together")
+    rec = asyncio.run(record(args.address, args.api_key_id, args.api_key, args.capture, args.recorder))
     summary = f"{len(rec['t'])} samples over {rec['t'][-1]:.1f} s; holding={rec['holding']}; drawer opened {rec['opened_mm']} mm"
     if rec["opened_mm"] < OPENED_MIN_MM:
         print(f"{summary}; below {OPENED_MIN_MM} mm, {args.out} not written")

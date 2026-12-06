@@ -10,6 +10,7 @@
 """Record the wipe demonstration on the sim, as a hand-guided recording would be made.
 
     uv run examples/dmp/record_wipe.py <machine address> <api key id> <api key> [--out PATH]
+        [--capture CTL --recorder NAME]
 
 Against a machine configured from wipe.json: reset, grab (the pad extends), go to ready, then play
 the scripted approach, press and 200 x 200 mm zigzag phase by phase. Meanwhile GetEndPosition is
@@ -25,6 +26,7 @@ import asyncio
 import json
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -55,10 +57,11 @@ def demo_waypoints() -> dict[str, list[list[float]]]:
     }
 
 
-async def record(address: str, key_id: str, key: str) -> dict:
+async def record(address: str, key_id: str, key: str, capture: str | None = None, recorder: str | None = None) -> dict:
     from viam.components.arm import Arm, JointPositions
     from viam.components.generic import Generic
     from viam.components.gripper import Gripper
+    from viam.components.sensor import Sensor
     from viam.robot.client import RobotClient
 
     waypoints = demo_waypoints()
@@ -77,6 +80,17 @@ async def record(address: str, key_id: str, key: str) -> dict:
         rows: list[list[float]] = []
         comp: list[tuple[float, float]] = []  # (t, compression mm)
         done = asyncio.Event()
+        window = []
+        if capture:
+            rec, ctl = Sensor.from_robot(robot, recorder), Sensor.from_robot(robot, capture)
+
+            async def mark() -> None:
+                await rec.do_command({"mark": True})
+
+            await rec.do_command({"reset": True})
+            await ctl.do_command({"start_capture": True, "frequency_hz": 50, "tags": ["wipe_patch"]})
+            window.append(datetime.now(timezone.utc))
+            await asyncio.sleep(0.5)  # capture runs before the arm moves; the still lead-in is trimmed
         t0 = time.monotonic()
 
         async def sample() -> None:
@@ -103,13 +117,22 @@ async def record(address: str, key_id: str, key: str) -> dict:
         marks = {}
         try:
             await play("approach")
+            if capture:
+                await mark()
             await play("press")
+            if capture:
+                await mark()
             marks["wipe_start_t"] = time.monotonic() - t0
             await play("wipe")
             marks["wipe_end_t"] = time.monotonic() - t0
         finally:
             done.set()
             errs = await asyncio.gather(*tasks, return_exceptions=True)
+            if capture:
+                await asyncio.sleep(0.2)
+                await ctl.do_command({"stop_capture": True})
+                window.append(datetime.now(timezone.utc))
+                print(f"capture window: {window[0].isoformat()} .. {window[1].isoformat()}", flush=True)
         for e in errs:
             if isinstance(e, BaseException):
                 raise e
@@ -134,8 +157,12 @@ def main() -> None:
     ap.add_argument("api_key_id")
     ap.add_argument("api_key")
     ap.add_argument("--out", default=str(w.DEMO_FILE))
+    ap.add_argument("--capture", default=None, help="capture-control sensor; records a sequence (with --recorder)")
+    ap.add_argument("--recorder", default=None, help="recorder sensor to send marks to (with --capture)")
     args = ap.parse_args()
-    rec = asyncio.run(record(args.address, args.api_key_id, args.api_key))
+    if bool(args.capture) != bool(args.recorder):
+        raise SystemExit("--capture and --recorder go together")
+    rec = asyncio.run(record(args.address, args.api_key_id, args.api_key, args.capture, args.recorder))
     lo, hi = w.COMPRESSION_MM
     c = rec["compression_mm"]
     summary = f"{len(rec['t'])} samples over {rec['t'][-1]:.1f} s; compression {c} mm"

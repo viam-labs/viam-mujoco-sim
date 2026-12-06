@@ -122,7 +122,8 @@ def print_report(report: dict) -> None:
 
 
 async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict], images: Path | None,
-                         service: str | None = None, visual: bool = False) -> dict:
+                         service: str | None = None, visual: bool = False,
+                         skill: str | None = None) -> dict:
     from viam.components.arm import Arm, JointPositions
     from viam.components.camera import Camera
     from viam.components.generic import Generic
@@ -172,7 +173,7 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
                     else:
                         goal = {"pose": {**pose, "o_z": 1}, "frame": c["cabinet"]}
                     await arm.move_to_joint_positions(JointPositions(values=c["start_joints_deg"]))
-                    res = await svc.do_command({"run": {"skill": "drawer_open", "goal": goal}})
+                    res = await svc.do_command({"run": {"skill": skill or "drawer_open", "goal": goal}})
                     if not res.get("ok"):
                         raise RuntimeError(res.get("error") or res.get("failed"))
                     await asyncio.sleep(0.5)
@@ -221,6 +222,7 @@ def main() -> None:
     p_run.add_argument("--out", default="dmp_results.json")
     p_run.add_argument("--images", help="directory for one scene-cam frame per handle, after the pull")
     p_run.add_argument("--service", help="run through this motion-skills service (skill drawer_open)")
+    p_run.add_argument("--skill", default=None, help="with --service: the skill to run (default drawer_open)")
     p_run.add_argument("--visual", action="store_true", help="with --service: aim at the handle the vision services find, looking from the reset pose first")
     p_plan = sub.add_parser("plan")
     p_plan.add_argument("--out", default="dmp_plans.json")
@@ -239,6 +241,8 @@ def main() -> None:
         cases = json.loads(Path(args.plans).read_text())
         measured = json.loads(Path(args.measured).read_text())
     else:
+        if args.skill and not args.service:
+            raise SystemExit("--skill needs --service")
         if args.visual and not args.service:
             raise SystemExit("--visual needs --service")
         cases = build_cases(Path(args.demo))
@@ -246,7 +250,7 @@ def main() -> None:
         if args.images:
             images = Path(args.images)
             images.mkdir(parents=True, exist_ok=True)
-        measured = asyncio.run(run_on_machine(args.address, args.api_key_id, args.api_key, cases, images, args.service, args.visual))
+        measured = asyncio.run(run_on_machine(args.address, args.api_key_id, args.api_key, cases, images, args.service, args.visual, args.skill))
     report = score(cases, measured)
     Path(args.out).write_text(json.dumps({"measured": measured, **report}, indent=1))
     print_report(report)
