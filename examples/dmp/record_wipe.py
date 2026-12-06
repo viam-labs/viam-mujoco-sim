@@ -108,7 +108,9 @@ async def record(
                 await rec.do_command({"mark": True})
 
             await rec.do_command({"reset": True})
-            await rec.do_command({"goal": w.wipe_goal(), "params": {"w_mm": size[0], "h_mm": size[1]}})
+            res = await rec.do_command({"goal": w.wipe_goal(), "params": {"w_mm": size[0], "h_mm": size[1]}})
+            if "error" in res:
+                raise SystemExit(f"recorder rejected the goal: {res['error']}")
             await ctl.do_command({"start_capture": True, "frequency_hz": 50, "tags": ["wipe_patch"]})
             window.append(datetime.now(timezone.utc))
             await asyncio.sleep(0.5)  # capture runs before the arm moves; the still lead-in is trimmed

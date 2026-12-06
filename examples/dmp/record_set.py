@@ -80,7 +80,8 @@ def main() -> None:
             print(f"recording {label}", flush=True)
             rec = asyncio.run(rd.record(*conn, cab, drawer, off))
             if rec["opened_mm"] < rd.OPENED_MIN_MM:
-                raise SystemExit(f"{label}: drawer opened {rec['opened_mm']} mm, below {rd.OPENED_MIN_MM}")
+                raise SystemExit(f"{label}: drawer opened {rec['opened_mm']} mm, below {rd.OPENED_MIN_MM}; "
+                                 f"leave out the sequence in window {rec.get('window')}")
             done(label, rec.get("window"))
     else:
         lo, hi = w.COMPRESSION_MM
@@ -90,7 +91,8 @@ def main() -> None:
             rec = asyncio.run(rw.record(*conn, size))
             c = rec["compression_mm"]
             if c is None or c[0] < lo or c[1] > hi:
-                raise SystemExit(f"{label}: compression {c} mm outside {w.COMPRESSION_MM}")
+                raise SystemExit(f"{label}: compression {c} mm outside {w.COMPRESSION_MM}; "
+                                 f"leave out the sequence in window {rec.get('window')}")
             done(label, rec.get("window"))
     print("capture windows:")
     print("\n".join(windows))

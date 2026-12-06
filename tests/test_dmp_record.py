@@ -52,7 +52,7 @@ def test_default_demo_is_unchanged():
     chain = rd.Chain()
     cabs = d.cabinets_from_config()
     a = d.scripted_recording(chain, d.DEMO_CABINET, cabs[d.DEMO_CABINET], d.DEMO_DRAWER)
-    assert np.allclose(a["start_joints_deg"], np.degrees(d.READY_Q), atol=1e-3)
+    assert a["start_joints_deg"] == np.degrees(d.READY_Q).tolist()
 
 
 @pytest.mark.parametrize("size", rs.wipe_runs(5))

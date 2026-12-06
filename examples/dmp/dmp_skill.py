@@ -169,6 +169,8 @@ def start_pose(chain: Chain, offset_mm=(0.0, 0.0, 0.0)) -> tuple[np.ndarray, np.
     """Where a demonstration starts: READY's flange moved by offset_mm, orientation kept.
     Returns (q, r, p): the joints (IK from READY_Q), flange rotation and position."""
     r0, p0 = chain.fk(READY_Q)
+    if not any(offset_mm):
+        return READY_Q, r0, p0
     p0 = p0 + np.asarray(offset_mm, dtype=float)
     q, ok = chain.ik(r0, p0, READY_Q)
     if not ok:

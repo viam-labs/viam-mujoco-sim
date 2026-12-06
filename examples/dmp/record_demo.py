@@ -109,7 +109,9 @@ async def record(
                 await rec.do_command({"mark": True})
 
             await rec.do_command({"reset": True})
-            await rec.do_command({"goal": d.drawer_goal(cabinet, drawer)})
+            res = await rec.do_command({"goal": d.drawer_goal(cabinet, drawer)})
+            if "error" in res:
+                raise SystemExit(f"recorder rejected the goal: {res['error']}")
             await ctl.do_command({"start_capture": True, "frequency_hz": 50, "tags": ["drawer_open"]})
             window.append(datetime.now(timezone.utc))
             await asyncio.sleep(0.5)  # capture runs before the arm moves; the still lead-in is trimmed
