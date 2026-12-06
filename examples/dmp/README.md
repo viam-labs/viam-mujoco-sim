@@ -277,8 +277,8 @@ uv run examples/dmp/wipe_sweep.py run <machine address> <api key id> <api key> -
 ```
 
 - `--service NAME`: the service's name on the machine. `dmp_sweep.py` runs the `drawer_open` skill and
-  `wipe_sweep.py` the `wipe_patch` skill. In `wipe_sweep.py` it replaces the local `dmp` method only; the
-  planner baselines still run through the motion service.
+  `wipe_sweep.py` the `wipe_patch` skill. With it, `wipe_sweep.py` runs only the `dmp` method, through the
+  service; the planner baselines are skipped.
 - `--visual` (`dmp_sweep.py`, needs `--service`): each handle is found with the service's `find` from the
   reset pose, then run as a pose goal at the found point, with the offset `{x: -5, z: -3}` for the bar's
   visible front and top.
