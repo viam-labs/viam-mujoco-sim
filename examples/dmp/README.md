@@ -284,7 +284,7 @@ uv run examples/dmp/wipe_sweep.py run <machine address> <api key id> <api key> -
 capture-control sensor and the recorder sensor. Capture starts after the world reset and the move to
 ready, and a 0.5 s pause lets it run before the arm moves. The scripts' JSON output is unchanged, and
 each prints `capture window: <start> .. <end>`. The drawer sends a `mark` after reach, after move_in and
-after pull (4 phases: reach, move_in, pull, retreat). The wipe sends one after approach and one after
+after pull, just before the jaw opens (4 phases: reach, move_in, pull, retreat). The wipe sends one after approach and one after
 press (3 phases), and stops capture before the wiper opens. Once the data has synced, fit the skill:
 
 ```json

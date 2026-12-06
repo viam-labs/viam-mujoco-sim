@@ -109,10 +109,10 @@ async def record(address: str, key_id: str, key: str, capture: str | None = None
             holding = await d.wait_holding(gripper)
             marks["grasp_t"] = time.monotonic() - t0
             await play("pull")
-            if capture:
-                await mark()
             await asyncio.sleep(0.5)
             opened_mm = float((await drawers.get_readings())[f"drawer_{d.DEMO_DRAWER}_open"]) * 1000.0
+            if capture:
+                await mark()
             await gripper.open()
             if not await d.wait_released(gripper):
                 print("warning: the jaw did not open within the timeout", flush=True)
