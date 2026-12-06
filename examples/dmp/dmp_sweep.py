@@ -157,9 +157,10 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
                         # scene-cam sees the left and centre cabinets' handles; the right cabinet's only side-on
                         # (80 mm off), so right-cam
                         finder, cam = ("right-finder", "right-cam") if c["cabinet"] == "cabinet-right" else ("handle-finder", "scene-cam")
-                        # inset_mm: the 7.5 mm-radius bar's visible front layer sits ~5 mm proud of its axis
+                        # offset: the 7.5 mm-radius bar's visible front layer sits ~5 mm proud of its axis, and the
+                        # cameras see its top (not its underside), so the centre reads 2-4 mm high
                         goal = {"vision": finder, "camera": cam, "label": "handle", "frame": c["cabinet"], "front": "+x",
-                                "near": pose, "within_mm": 50, "inset_mm": 5.0}
+                                "near": pose, "within_mm": 50, "offset": {"x": -5.0, "z": -3.0}}
                         # look first, from the reset pose: at READY the arm hides the lowest side handles
                         fnd = await svc.do_command({"find": {"goal": goal}})
                         if not fnd.get("ok"):
