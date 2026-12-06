@@ -63,20 +63,41 @@ manipulation, the ALOHA bimanual handover and a TIAGo++ semi-humanoid. To model 
 
 ## Build a cell with an agent
 
-The `mujoco-sim` Claude Code plugin in this repo builds a cell from a
-description: it creates a Viam machine, writes its config, runs viam-server on
-your computer, and runs and checks a pick-and-place task until it works.
+The `mujoco-sim` plugin in this repo, for Claude Code and Codex, builds a cell
+from a description: it creates a Viam machine, writes its config, runs
+viam-server on your computer, and runs and checks a pick-and-place task until
+it works.
 
-You need `viam-server`, the `viam` CLI (`viam login`) and `uv`. Then:
+You need `viam-server`, the `viam` CLI (`viam login`) and `uv`. Install the
+plugin from Viam's marketplace,
+[viam-agentic-kit](https://github.com/viamrobotics/viam-agentic-kit), which
+lists it from this repo's `plugin/` folder:
 
 ```sh
-claude plugin marketplace add viam-labs/viam-mujoco-sim
-claude plugin install mujoco-sim@viam-mujoco-sim
+claude plugin marketplace add viamrobotics/viam-agentic-kit
+claude plugin install mujoco-sim@viam
+```
+
+or, in Codex:
+
+```sh
+codex plugin marketplace add viamrobotics/viam-agentic-kit
+codex plugin add mujoco-sim@viam
+codex mcp login viam
 ```
 
 and ask, from any directory: "Build a mujoco-sim cell where a UR5e picks a
 block from a table into a bin behind a low wall." The skill uses the Viam MCP
 server, which signs you in to Viam the first time.
+
+This repo's own marketplace (`mujoco-sim@viam-mujoco-sim`) still works, but
+install from one marketplace, not both: two installs list the skill twice. To
+switch, remove the old install first, in Claude Code or in Codex:
+
+```sh
+claude plugin uninstall mujoco-sim@viam-mujoco-sim && claude plugin marketplace remove viam-mujoco-sim
+codex plugin remove mujoco-sim@viam-mujoco-sim && codex plugin marketplace remove viam-mujoco-sim
+```
 
 ## Things to know
 
@@ -174,7 +195,8 @@ The Lite6, UR5e and 2F-85 models are vendored from
 To release, push a plain-semver tag such as `0.1.1`; the deploy workflow builds
 and publishes it. Before tagging, bump `MODULE_VERSION` in
 `plugin/skills/mujoco-sim-cell/SKILL.md` to the new tag (and the plugin's
-`version` in `plugin/.claude-plugin/plugin.json`); the deploy
+`version` in `plugin/.claude-plugin/plugin.json`, without which Claude Code
+leaves existing installs as they are); the deploy
 workflow refuses a tag the skill doesn't pin. If it does, delete the tag
 (`git push --delete origin <tag>; git tag -d <tag>`), commit the bump, and tag again.
 
