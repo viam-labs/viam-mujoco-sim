@@ -188,4 +188,6 @@ def test_sweep_plans_and_scores_every_handle(cases):
     with_error = s.score(cases, {**measured, cases[2]["name"]: {"error": "x"}})
     failed = {r["name"]: r for r in with_error["rows"]}[cases[2]["name"]]
     assert failed["error"] == "x" and not failed["opened"] and not failed["held"]
+    kept = s.score(cases, {cases[0]["name"]: {"opened_mm": 197.0, "holding": True, "found_err_mm": 3.2}})
+    assert kept["rows"][0]["found_err_mm"] == 3.2
     assert with_error["summary"]["run"] == 2 and with_error["summary"]["failed"] == 1

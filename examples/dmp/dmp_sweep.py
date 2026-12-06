@@ -147,12 +147,12 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
             if not svc and not c["safe"]:
                 print(c["name"], "skipped: fails the pre-move checks", c["checks"], flush=True)
                 continue
+            found = {}
             try:
                 await world.do_command({"command": "reset"})
                 await gripper.open()
                 if svc:
                     pose = {"x": d.HANDLE_OUT_MM, "y": 0.0, "z": d.HANDLE_Z_MM[c["drawer"]]}
-                    found = {}
                     if visual:
                         # scene-cam sees the left and centre cabinets' handles; the right cabinet's only side-on
                         # (80 mm off), so right-cam
@@ -166,8 +166,8 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
                             raise RuntimeError(fnd.get("error") or fnd.get("failed"))
                         at = fnd["in_frame"]
                         err = float(np.linalg.norm([at["x"] - pose["x"], at["y"] - pose["y"], at["z"] - pose["z"]]))
-                        found = {"found_mm": fnd["goal"].get("distance_mm"), "found_err_mm": round(err, 1)}
-                        goal = {"pose": {**at, "o_z": 1}, "frame": c["cabinet"]}
+                        found = {"found_mm": fnd.get("goal", {}).get("distance_mm"), "found_err_mm": round(err, 1)}
+                        goal = {"pose": {"x": at["x"], "y": at["y"], "z": at["z"], "o_z": 1}, "frame": c["cabinet"]}
                     else:
                         goal = {"pose": {**pose, "o_z": 1}, "frame": c["cabinet"]}
                     await arm.move_to_joint_positions(JointPositions(values=c["start_joints_deg"]))
@@ -202,7 +202,7 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
                 measured[c["name"]] = {"opened_mm": opened_mm, "holding": holding}
                 print(c["name"], measured[c["name"]], flush=True)
             except Exception as e:
-                measured[c["name"]] = {"error": str(e)}
+                measured[c["name"]] = {"error": str(e), **found}
                 print(c["name"], "failed:", e, flush=True)
     finally:
         await robot.close()

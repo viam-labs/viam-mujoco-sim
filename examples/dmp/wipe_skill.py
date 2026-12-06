@@ -283,8 +283,9 @@ def count_stops(t: np.ndarray, p: np.ndarray) -> int:
 
 
 # The final corner's deceleration and the post-wipe settle (a few mm sideways and down as the pad lifts)
-# both lie within this distance of where the flange comes to rest; a real stop in the last SETTLE_MM
-# of a wipe goes uncounted.
+# both lie within this distance of where the flange comes to rest. The trim is measured from the settled
+# end point, so it tolerates settles up to ~10 mm; the blind spot is somewhat under the last 10 mm of
+# path, where a real stop goes uncounted.
 SETTLE_MM = 10.0
 
 

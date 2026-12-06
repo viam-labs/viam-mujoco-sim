@@ -341,6 +341,7 @@ def main() -> None:
         if c["method"] in methods and (patches is None or f"{c['w']}x{c['h']}" in patches)
     ]
     if args.service:
+        # compression is also scored over the trimmed wipe window, like the stops
         for c in cases:
             if not (100 <= c["w"] <= 400 and 100 <= c["h"] <= 300):
                 print(f"{c['name']} skipped: outside the skill's 100-400 x 100-300 range", flush=True)
