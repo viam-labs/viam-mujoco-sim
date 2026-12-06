@@ -311,5 +311,8 @@ approach and one after press (3 phases), and stops capture before the wiper open
 | drawer_open, pose goals, 3 cabinets × 3 drawers | 9/9 opened 200 mm and held, min clearance 10 mm with the gripper's geometries (14 capsules) |
 | drawer_open, visual goals (find from the reset pose, offset {x:-5, z:-3}) | 9/9 opened and held; find error 0.9–7.8 mm, mostly along the bar |
 | wipe_patch, 6 patches 120×120 to 400×200 / 300×300 | 6/6 at 100 % coverage, contact held, 0 stops |
+| drawer_rec (fitted from one recording), pose goals | 9/9 opened and held |
+| drawer_rec, visual goals | 9/9 opened and held |
+| wipe_rec (fitted from one recording), the same 6 patches | 6/6 safe, 100 % coverage, 0 stops, contact held 5/6; 400×200 is on the contact limit for M1's skill too |
 
 Plans take about 2.5 s on the sim.
