@@ -329,5 +329,8 @@ up to 30 mm per axis; `wipe` records 5 patch sizes from 120x120 to 400x200. Once
 | drawer_rec (fitted from one recording), pose goals | 9/9 opened and held |
 | drawer_rec, visual goals | 9/9 opened and held |
 | wipe_rec (fitted from one recording), the same 6 patches | 6/6 safe, 100 % coverage, 0 stops, contact held 5/6; 400×200 is on the contact limit for M1's skill too |
+| drawer_open_trained (6 demonstrations, trained in a Viam job), pose goals | 9/9 opened and held |
+| drawer_open_trained, visual goals | 9/9 opened and held |
+| wipe_patch_trained (5 demonstrations, 120×120 to 400×200), the same 6 patches | 6/6 safe, 100 % coverage, 0 stops, contact held 6/6; spread 10.1 mm between demonstrations, from the 120×120 demo's fixed corner rounding |
 
 Plans take about 2.5 s on the sim.
