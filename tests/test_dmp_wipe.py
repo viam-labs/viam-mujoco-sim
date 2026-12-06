@@ -227,6 +227,26 @@ def test_wipe_window_covers_only_the_sweep():
     i, j = w.wipe_window(p, start, touch)
     first_away = len(descent) + len(press) + 1  # the sweep's first sample is still within 5 mm of the corner
     assert i == first_away and p[i, 0] > 300 + 5 and p[i - 1, 0] <= 300 + 5
-    assert j == len(descent) + len(press) + len(sweep) - 1  # the last sample before the rise
-    assert (p[i : j + 1, 2] < touch).all() and p[j + 1, 2] >= touch
+    end = len(descent) + len(press) + len(sweep) - 1  # the last sample before the rise
+    assert np.linalg.norm(p[end] - p[j]) >= w.SETTLE_MM > np.linalg.norm(p[end] - p[j + 1])  # trimmed by SETTLE_MM
+    assert (p[i : j + 1, 2] < touch).all() and p[end + 1, 2] >= touch
     assert w.wipe_window(np.array(descent + press), start, touch) is None
+
+
+def test_wipe_window_trims_the_post_wipe_settle():
+    t = np.arange(0, 4, 0.02)
+
+    def stops(x):
+        p = np.column_stack([x, 0 * x, np.full_like(x, 325.0)])
+        i, j = w.wipe_window(p, [0.0, 0.0], 340.0)
+        return w.count_stops(t[i : j + 1], p[i : j + 1]), w.count_stops(t[i:], p[i:])
+
+    # decelerates to rest at the end corner (2.6 s), pauses, then settles 8 mm: no false stop once trimmed
+    x = np.interp(t, [0, 2.0, 2.6], [0, 100, 200])
+    ease = (t >= 2.0) & (t < 2.6)
+    x[ease] = 100 + 100 * np.sin((t[ease] - 2.0) / 0.6 * np.pi / 2)
+    x[t >= 2.6] = 200
+    x[t >= 3.0] = 200 + 8 * np.clip((t[t >= 3.0] - 3.0) / 0.5, 0, 1)
+    assert stops(x) == (0, 1)  # untrimmed, the pause then the settle would count
+    # a real pause mid-sweep still counts
+    assert stops(np.interp(t, [0, 1, 1.6, 2.6, 4.0], [0, 100, 100, 200, 300]))[0] == 1

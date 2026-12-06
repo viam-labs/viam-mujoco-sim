@@ -282,17 +282,28 @@ def count_stops(t: np.ndarray, p: np.ndarray) -> int:
     return int(np.sum(inner[:-1] & ~inner[1:]))
 
 
+# The final corner's deceleration and the post-wipe settle (a few mm sideways and down as the pad lifts)
+# both lie within this distance of where the flange comes to rest; a real stop in the last SETTLE_MM
+# of a wipe goes uncounted.
+SETTLE_MM = 10.0
+
+
 def wipe_window(p: np.ndarray, start_xy, touch_z: float, away_mm: float = 5.0) -> tuple[int, int] | None:
     """(first, last) sample indices of the wipe within one run of approach, press, wipe and lift: from
     the first sample below touch_z that is more than away_mm (in xy) from the start corner, to the
-    last sample below touch_z. The descent at the corner and the rise after the wipe are outside."""
+    last sample below touch_z, walked back past the final SETTLE_MM. The descent at the corner and the
+    rise and settle after the wipe are outside."""
     p = np.asarray(p, float)
     low = p[:, 2] < touch_z
     away = np.linalg.norm(p[:, :2] - np.asarray(start_xy, float), axis=1) > away_mm
     hit = np.flatnonzero(low & away)
     if not len(hit):
         return None
-    return int(hit[0]), int(np.flatnonzero(low)[-1])
+    end = int(np.flatnonzero(low)[-1])
+    last = end
+    while last > hit[0] and np.linalg.norm(p[last] - p[end]) < SETTLE_MM:
+        last -= 1
+    return int(hit[0]), last
 
 
 async def wait_jaw(gripper, end: str, timeout_s: float = 3.0) -> bool:
