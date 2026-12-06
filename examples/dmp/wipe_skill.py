@@ -69,6 +69,11 @@ PATCHES = (
 )
 
 
+def wipe_goal() -> dict:
+    """The skill's goal: the table frame's origin, the grid corner on the surface."""
+    return {"pose": {"x": 0, "y": 0, "z": 0, "o_z": 1}, "frame": "table"}
+
+
 def table_origin(path: Path = CONFIG) -> np.ndarray:
     """The table scene's frame translation (mm): the grid's outer corner on the surface."""
     cfg = json.loads(Path(path).read_text())
@@ -138,11 +143,11 @@ def approach_and_press(chain: Chain) -> tuple[d.Trajectory, d.Trajectory]:
     return approach, press
 
 
-def scripted_recording(chain: Chain) -> dict:
+def scripted_recording(chain: Chain, w: float = DEMO_W_MM, h: float = DEMO_H_MM) -> dict:
     """The demonstration record_wipe.py plays, in its file format at 100 Hz: approach, press, then
-    the 200 x 200 zigzag pressed. Marks where the wipe starts and ends."""
+    the w x h zigzag pressed (200 x 200 by default). Marks where the wipe starts and ends."""
     approach, press = approach_and_press(chain)
-    _, p2 = zigzag(DEMO_W_MM, DEMO_H_MM)
+    _, p2 = zigzag(w, h)
     wipe = patch_to_world(np.column_stack([p2, np.zeros(len(p2))]))
     segs = [(approach.p_mm, approach.r), (press.p_mm, press.r), (wipe, [R_TOOL] * len(wipe))]
     rows, ts, marks, t0 = [], [], [], 0.0

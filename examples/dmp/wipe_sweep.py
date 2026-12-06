@@ -226,7 +226,7 @@ async def run_on_machine(
                 try:
                     if svc:
                         # the table frame's origin is the grid corner on the surface
-                        goal = {"pose": {"x": 0, "y": 0, "z": 0, "o_z": 1}, "frame": "table"}
+                        goal = w.wipe_goal()
                         res = await svc.do_command(
                             {"run": {"skill": skill or "wipe_patch", "goal": goal, "params": {"w_mm": c["w"], "h_mm": c["h"]}}}
                         )

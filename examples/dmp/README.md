@@ -297,7 +297,22 @@ capture-control sensor and the recorder sensor. Capture starts after the world r
 ready, and a 0.5 s pause lets it run before the arm moves. The scripts' JSON output is unchanged, and
 each prints `capture window: <start> .. <end>`. The drawer sends a `mark` after reach, after move_in and
 after pull, just before the jaw opens (4 phases: reach, move_in, pull, retreat). The wipe sends one after
-approach and one after press (3 phases), and stops capture before the wiper opens. Once the data has synced, fit the skill:
+approach and one after press (3 phases), and stops capture before the wiper opens.
+
+For training on several recordings (M3) the recorder also needs each one's goal and params, so after its
+`reset` the scripts send them: `record_demo.py` the drawer's goal in its cabinet's frame (what `dmp_sweep.py`
+sends; pick the drawer with `--cabinet NAME --drawer N`, and start from a moved pose with
+`--start-offset DX,DY,DZ` in mm), `record_wipe.py` the table origin and `{"w_mm", "h_mm"}` (`--size WxH`).
+Runs that are not the default demo write no demo file unless `--out` is given.
+`record_set.py` records a set and prints each capture window; find the sequence ids from them with
+`list_sequences`:
+
+```
+uv run examples/dmp/record_set.py drawer|wipe <address> <key id> <key> --capture capture --recorder recorder [--n N]
+```
+
+`drawer` cycles the three cabinets and drawers (6 by default, no repeats up to 9) with start offsets of
+up to 30 mm per axis; `wipe` records 5 patch sizes from 120x120 to 400x200. Once the data has synced, fit the skill:
 
 ```json
 {"fit": {"sequence": "<id>", "skill": "drawer_rec", "like": "drawer_open",

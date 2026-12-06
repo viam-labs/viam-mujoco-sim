@@ -10,13 +10,15 @@
 """Record the wipe demonstration on the sim, as a hand-guided recording would be made.
 
     uv run examples/dmp/record_wipe.py <machine address> <api key id> <api key> [--out PATH]
-        [--capture CTL --recorder NAME]
+        [--capture CTL --recorder NAME] [--size WxH]
 
 Against a machine configured from wipe.json: reset, grab (the pad extends), go to ready, then play
-the scripted approach, press and 200 x 200 mm zigzag phase by phase. Meanwhile GetEndPosition is
+the scripted approach, press and --size (default 200x200 mm) zigzag phase by phase. Meanwhile GetEndPosition is
 sampled at about 50 Hz and the pad's compression at 20 Hz. Writes the samples (mm, orientation
 vectors), the times the wipe started and ended, and the compression range between them. Exits 1
 if the compression left COMPRESSION_MM (contact not held) or the pad did not extend.
+
+With --capture the recorder is told the goal (the table's origin) and params (w_mm, h_mm) after its reset.
 """
 
 from __future__ import annotations
@@ -38,9 +40,20 @@ import wipe_skill as w
 from kinematics import Chain
 
 
-def demo_waypoints() -> dict[str, list[list[float]]]:
+def parse_size(text: str) -> tuple[float, float]:
+    """"WxH" in mm."""
+    try:
+        sw, sh = (float(v) for v in text.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected WxH in mm, got {text!r}") from None
+    if sw <= 0 or sh <= 0:
+        raise argparse.ArgumentTypeError(f"a size must be positive, got {text!r}")
+    return sw, sh
+
+
+def demo_waypoints(size=(w.DEMO_W_MM, w.DEMO_H_MM)) -> dict[str, list[list[float]]]:
     chain = Chain()
-    ideal = w.scripted_recording(chain)
+    ideal = w.scripted_recording(chain, *size)
     _, p = w.load_wipe(ideal)
     approach, press = w.approach_and_press(chain)
     wipe = d.Trajectory(np.arange(len(p)) * d.DT_S, w.patch_to_world(p), [w.R_TOOL] * len(p))
@@ -57,14 +70,21 @@ def demo_waypoints() -> dict[str, list[list[float]]]:
     }
 
 
-async def record(address: str, key_id: str, key: str, capture: str | None = None, recorder: str | None = None) -> dict:
+async def record(
+    address: str,
+    key_id: str,
+    key: str,
+    capture: str | None = None,
+    recorder: str | None = None,
+    size=(w.DEMO_W_MM, w.DEMO_H_MM),
+) -> dict:
     from viam.components.arm import Arm, JointPositions
     from viam.components.generic import Generic
     from viam.components.gripper import Gripper
     from viam.components.sensor import Sensor
     from viam.robot.client import RobotClient
 
-    waypoints = demo_waypoints()
+    waypoints = demo_waypoints(size)
     opts = RobotClient.Options.with_api_key(api_key=key, api_key_id=key_id)
     robot = await RobotClient.at_address(address, opts)
     try:
@@ -88,6 +108,7 @@ async def record(address: str, key_id: str, key: str, capture: str | None = None
                 await rec.do_command({"mark": True})
 
             await rec.do_command({"reset": True})
+            await rec.do_command({"goal": w.wipe_goal(), "params": {"w_mm": size[0], "h_mm": size[1]}})
             await ctl.do_command({"start_capture": True, "frequency_hz": 50, "tags": ["wipe_patch"]})
             window.append(datetime.now(timezone.utc))
             await asyncio.sleep(0.5)  # capture runs before the arm moves; the still lead-in is trimmed
@@ -146,6 +167,7 @@ async def record(address: str, key_id: str, key: str, capture: str | None = None
         "t": ts,
         "pose": rows,
         **{k: round(v, 4) for k, v in marks.items()},
+        "window": f"{window[0].isoformat()} .. {window[1].isoformat()}" if len(window) == 2 else None,
         "start_joints_deg": np.degrees(d.READY_Q).tolist(),
         "compression_mm": [round(min(held), 2), round(max(held), 2)],
     }
@@ -156,17 +178,26 @@ def main() -> None:
     ap.add_argument("address")
     ap.add_argument("api_key_id")
     ap.add_argument("api_key")
-    ap.add_argument("--out", default=str(w.DEMO_FILE))
+    ap.add_argument("--out", default=None, help="default: demo_wipe.json, only for the default size")
     ap.add_argument("--capture", default=None, help="capture-control sensor; records a sequence (with --recorder)")
     ap.add_argument("--recorder", default=None, help="recorder sensor to send marks to (with --capture)")
+    ap.add_argument("--size", type=parse_size, default=(w.DEMO_W_MM, w.DEMO_H_MM), metavar="WxH",
+                    help="patch size in mm (default 200x200)")
     args = ap.parse_args()
     if bool(args.capture) != bool(args.recorder):
         raise SystemExit("--capture and --recorder go together")
-    rec = asyncio.run(record(args.address, args.api_key_id, args.api_key, args.capture, args.recorder))
+    if args.out is None and args.size == (w.DEMO_W_MM, w.DEMO_H_MM):
+        args.out = str(w.DEMO_FILE)  # the M1 demo file stays the 200 x 200 demo's
+    rec = asyncio.run(record(args.address, args.api_key_id, args.api_key, args.capture, args.recorder, args.size))
     lo, hi = w.COMPRESSION_MM
     c = rec["compression_mm"]
+    rec.pop("window")  # record_set.py reads it; the demo file does not keep it
     summary = f"{len(rec['t'])} samples over {rec['t'][-1]:.1f} s; compression {c} mm"
-    if c is None or c[0] < lo or c[1] > hi:
+    ok = c is not None and lo <= c[0] and c[1] <= hi
+    if args.out is None:
+        print(f"{summary}; not the default demo, no --out given: nothing written")
+        sys.exit(0 if ok else 1)
+    if not ok:
         print(f"{summary}; outside {w.COMPRESSION_MM}, {args.out} not written")
         sys.exit(1)
     Path(args.out).write_text(json.dumps(rec, indent=1))

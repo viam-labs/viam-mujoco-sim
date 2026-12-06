@@ -160,7 +160,23 @@ def pose_row(p: np.ndarray, r: np.ndarray) -> list[float]:
     return [float(v) for v in p] + list(matrix_to_ov(r))
 
 
-def scripted_recording(chain: Chain, cabinet: str, frame: dict, drawer: int) -> dict:
+def drawer_goal(cabinet: str, drawer: int) -> dict:
+    """The skill's goal for a drawer: its handle's pose in the cabinet's frame (o_z 1: the bar's own axes)."""
+    return {"pose": {"x": HANDLE_OUT_MM, "y": 0.0, "z": HANDLE_Z_MM[drawer], "o_z": 1}, "frame": cabinet}
+
+
+def start_pose(chain: Chain, offset_mm=(0.0, 0.0, 0.0)) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Where a demonstration starts: READY's flange moved by offset_mm, orientation kept.
+    Returns (q, r, p): the joints (IK from READY_Q), flange rotation and position."""
+    r0, p0 = chain.fk(READY_Q)
+    p0 = p0 + np.asarray(offset_mm, dtype=float)
+    q, ok = chain.ik(r0, p0, READY_Q)
+    if not ok:
+        raise SystemExit(f"no joint solution for a start offset of {list(offset_mm)} mm")
+    return q, r0, p0
+
+
+def scripted_recording(chain: Chain, cabinet: str, frame: dict, drawer: int, start_offset_mm=(0.0, 0.0, 0.0)) -> dict:
     """The demonstration record_demo.py plays, in its file format at 100 Hz:
     - reach: ready to the pre-grasp pose with a lift and a turn of the tool to level;
     - move-in: to the grasp;
@@ -169,7 +185,7 @@ def scripted_recording(chain: Chain, cabinet: str, frame: dict, drawer: int) -> 
     Each phase is a min-jerk move that starts and ends at rest."""
     gp, gr = grasp_pose(frame, drawer)
     into = gr[:, 2]
-    r0, p0 = chain.fk(READY_Q)
+    q_start, r0, p0 = start_pose(chain, start_offset_mm)
     pre = gp - PREGRASP_MM * into
     pulled = gp - PULL_MM * into
     out = pulled - RETREAT_MM * into
@@ -199,7 +215,7 @@ def scripted_recording(chain: Chain, cabinet: str, frame: dict, drawer: int) -> 
         "pregrasp_t": marks[0],
         "grasp_t": marks[1],
         "release_t": marks[2],
-        "start_joints_deg": np.degrees(READY_Q).tolist(),
+        "start_joints_deg": np.degrees(q_start).tolist(),
     }
 
 
@@ -333,10 +349,12 @@ def plan_joints(
     )
 
 
-def plan_phases(chain: Chain, trajs: dict[str, Trajectory], scene: Scene, cabinet: str) -> dict[str, Plan]:
-    """Joint plans for each phase in order from ready, each seeded where the last ended."""
+def plan_phases(
+    chain: Chain, trajs: dict[str, Trajectory], scene: Scene, cabinet: str, q_start: np.ndarray = READY_Q
+) -> dict[str, Plan]:
+    """Joint plans for each phase in order from q_start (ready), each seeded where the last ended."""
     plans: dict[str, Plan] = {}
-    q = READY_Q
+    q = q_start
     for ph in PHASES:
         skip = (f"{cabinet}/front",) if ph in CONTACT_PHASES else ()
         plans[ph] = plan_joints(chain, trajs[ph], q, scene, skip)

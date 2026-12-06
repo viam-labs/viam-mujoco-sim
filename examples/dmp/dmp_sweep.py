@@ -171,7 +171,7 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
                         found = {"found_mm": fnd.get("goal", {}).get("distance_mm"), "found_err_mm": round(err, 1)}
                         goal = {"pose": {"x": at["x"], "y": at["y"], "z": at["z"], "o_z": 1}, "frame": c["cabinet"]}
                     else:
-                        goal = {"pose": {**pose, "o_z": 1}, "frame": c["cabinet"]}
+                        goal = d.drawer_goal(c["cabinet"], c["drawer"])
                     await arm.move_to_joint_positions(JointPositions(values=c["start_joints_deg"]))
                     res = await svc.do_command({"run": {"skill": skill or "drawer_open", "goal": goal}})
                     if not res.get("ok"):
