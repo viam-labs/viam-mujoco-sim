@@ -123,6 +123,7 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
     from viam.components.arm import Arm, JointPositions
     from viam.components.camera import Camera
     from viam.components.generic import Generic
+    from viam.services.generic import Generic as GenericService
     from viam.components.gripper import Gripper
     from viam.components.sensor import Sensor
     from viam.robot.client import RobotClient
@@ -134,7 +135,7 @@ async def run_on_machine(address: str, key_id: str, key: str, cases: list[dict],
         arm = Arm.from_robot(robot, "arm")
         gripper = Gripper.from_robot(robot, "gripper")
         world = Generic.from_robot(robot, "sim-world")
-        svc = Generic.from_robot(robot, service) if service else None
+        svc = GenericService.from_robot(robot, service) if service else None
 
         async def play(c: dict, phase: str) -> None:
             await arm.move_through_joint_positions([JointPositions(values=w) for w in c["waypoints_deg"][phase]])

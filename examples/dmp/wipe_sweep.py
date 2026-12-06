@@ -157,6 +157,7 @@ async def run_on_machine(
     from viam.components.arm import Arm, JointPositions
     from viam.components.camera import Camera
     from viam.components.generic import Generic
+    from viam.services.generic import Generic as GenericService
     from viam.components.gripper import Gripper
     from viam.components.sensor import Sensor
     from viam.proto.common import Pose, PoseInFrame
@@ -173,7 +174,7 @@ async def run_on_machine(
         grid = Sensor.from_robot(robot, "table-grid")
         world = Generic.from_robot(robot, "sim-world")
         motion = MotionClient.from_robot(robot, "builtin")
-        svc = Generic.from_robot(robot, service) if service else None
+        svc = GenericService.from_robot(robot, service) if service else None
         ox, oy, oz, theta = matrix_to_ov(w.R_TOOL)
 
         async def play(waypoints: list[list[float]]) -> None:
