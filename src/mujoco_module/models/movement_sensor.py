@@ -27,7 +27,7 @@ from viam.utils import SensorReading, ValueTypes
 from .. import FAMILY, NAMESPACE
 from ..odometry import OdometryHandle, OdometryReading, odometry_geo_point
 from ..sim import SimManager
-from .utils import finite_number, get_attrs, validate_sim_component
+from .utils import finite_number, get_attrs, positive_number, validate_sim_component
 
 
 def _geo(r: OdometryReading) -> GeoPoint:
@@ -83,6 +83,12 @@ class MujocoMovementSensor(MovementSensor, EasyResource):
         if finite_number(config.name, attrs, "linear_scale_error", 0.0) <= -1:
             raise ValueError(f"{config.name}: linear_scale_error must be greater than -1")
         finite_number(config.name, attrs, "heading_drift_dps", 0.0)
+        if abs(finite_number(config.name, attrs, "wheel_mismatch", 0.0)) >= 1:
+            raise ValueError(f"{config.name}: wheel_mismatch must be between -1 and 1")
+        if finite_number(config.name, attrs, "track_scale_error", 0.0) <= -1:
+            raise ValueError(f"{config.name}: track_scale_error must be greater than -1")
+        if "track_m" in attrs:
+            positive_number(config.name, attrs, "track_m", 0.0)
         return [*deps, base], optional
 
     # Called once, from new(): viam-server rebuilds resources (close() then new()) on config changes.

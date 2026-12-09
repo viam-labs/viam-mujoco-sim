@@ -2,9 +2,13 @@
 
 Truth is the velocity of the base's viam_frame site in its own axes, so it
 works whatever joints carry the base (see BaseHandle). Optional,
-deterministic drift is applied, and the drifted
-velocities are dead-reckoned on the sim thread every physics step, so readings
-don't depend on how often a client polls.
+deterministic errors are applied the way a wheel encoder makes them: the true
+motion is split into the left and right wheels' travel, each wheel's count is
+made slightly wrong, and the counts are turned back into motion with a track
+width that is slightly wrong (Borenstein and Feng's systematic odometry
+errors). A gyro-like heading bias can be added on top. The erred velocities
+are dead-reckoned on the sim thread every physics step, so readings don't
+depend on how often a client polls.
 
 Odometry frame: origin at the base's pose when odometry was last zeroed,
 +Y forward at that pose, +X right, yaw counter-clockwise.
@@ -51,7 +55,11 @@ class OdometryHandle:
         self.name = name
         self.base = str(attrs["base"])
         self._scale = 1.0 + float(attrs.get("linear_scale_error", 0.0))
+        self._mismatch = float(attrs.get("wheel_mismatch", 0.0))
+        self._turn_scale = 1.0 + float(attrs.get("track_scale_error", 0.0))
         self._bias = math.radians(float(attrs.get("heading_drift_dps", 0.0)))
+        track = attrs.get("track_m")
+        self._track_attr = float(track) if track is not None else None
         self._zero()
         self._site: int | None = None
         self._ids_generation = -1
@@ -76,6 +84,11 @@ class OdometryHandle:
                 raise RuntimeError(
                     f"movement sensor {self.name!r}: base {self.base!r} is not in the "
                     "scene; configure that viam-labs:mujoco-sim:base"
+                )
+            if self._mismatch and self._track() is None:
+                raise RuntimeError(
+                    f"movement sensor {self.name!r}: wheel_mismatch needs the track width; "
+                    f"base {self.base!r} isn't a viam-labs:mujoco-sim:base, so set track_m"
                 )
             return OdometryReading(
                 self._x, self._y, self._yaw, self._lateral, self._forward, self._yaw_rate
@@ -110,13 +123,32 @@ class OdometryHandle:
         )
         return float(velocity[3]), float(velocity[4]), float(velocity[2])
 
+    def _track(self) -> float | None:
+        """The track width odometry assumes: track_m, else the base's inferred one."""
+        if self._track_attr is not None:
+            return self._track_attr
+        base = self._sim.bases.get(self.base)
+        return float(base.base.track) if base is not None else None
+
+    def _wheel_errors(self, forward: float, yaw_rate: float) -> tuple[float, float]:
+        """(forward speed, yaw rate) as wheel odometry reports a true one: each
+        wheel's travel is counted (1 + linear_scale_error) long, the right one
+        (1 + wheel_mismatch / 2) and the left (1 - wheel_mismatch / 2) times that,
+        and turns come out (1 + track_scale_error) times the counted ones, as when
+        the real track width is that much off the one odometry assumes."""
+        track = self._track() if self._mismatch else None
+        track = track or 1.0  # without a mismatch the track width cancels out
+        left = (forward - yaw_rate * track / 2) * self._scale * (1.0 - self._mismatch / 2)
+        right = (forward + yaw_rate * track / 2) * self._scale * (1.0 + self._mismatch / 2)
+        return (left + right) / 2, (right - left) / track * self._turn_scale
+
     def _on_step(self, dt: float) -> None:
         truth = self._truth()
         if truth is None:
             return  # base not in the scene; resume when it is
         lateral, forward, yaw_rate = truth
-        self._lateral = lateral * self._scale
-        self._forward = forward * self._scale
+        self._lateral = lateral * self._scale  # sideways travel (swerve): scaled only
+        self._forward, yaw_rate = self._wheel_errors(forward, yaw_rate)
         self._yaw_rate = yaw_rate + self._bias
         self._yaw += self._yaw_rate * dt
         c, s = math.cos(self._yaw), math.sin(self._yaw)

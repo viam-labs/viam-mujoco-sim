@@ -1033,11 +1033,18 @@ class BaseHandle:
             self._drop_goal(RuntimeError(f"base {name!r} was reset"))
 
         sim.set_contribution(name, Contribution(build=build, init=init))
-        sim.run(lambda: sim.step_callbacks.__setitem__(self._callback_key, self._on_step))
+
+        def register() -> None:
+            sim.step_callbacks[self._callback_key] = self._on_step
+            sim.bases[name] = self
+
+        sim.run(register)
 
     def close(self) -> None:
         def detach() -> None:
             self._sim.step_callbacks.pop(self._callback_key, None)
+            if self._sim.bases.get(self.name) is self:
+                del self._sim.bases[self.name]
             self._v = self._u = self._w = 0.0
             self._drop_goal(
                 RuntimeError(f"base {self.name!r} was closed (removed or reconfigured)")

@@ -55,6 +55,84 @@ def test_scale_error_stretches_distance(sim, rover):
     assert reading.y == pytest.approx(1.02 * pose(sim)[1], abs=0.002)
 
 
+def test_scale_error_stretches_turns_too(sim, rover):
+    # both wheels count long, so a turn reads long by the same fraction
+    sensor = odom(sim, linear_scale_error=0.02)
+    finish(sim, rover.spin(math.radians(90), math.radians(45))).result()
+    sim.advance(0.3)
+    assert sensor.read().yaw == pytest.approx(1.02 * pose(sim)[2], abs=math.radians(0.01))
+
+
+def test_track_scale_error_scales_turns_only(sim, rover):
+    sensor = odom(sim, track_scale_error=-0.01)
+    finish(sim, rover.spin(math.radians(180), math.radians(45))).result()
+    sim.advance(0.3)
+    turned = math.remainder(pose(sim)[2], 2 * math.pi) % (2 * math.pi)
+    assert sensor.read().yaw == pytest.approx(0.99 * turned, abs=math.radians(0.01))
+    sensor.reset_odometry()
+    finish(sim, rover.move_straight(1.0, 0.25)).result()
+    sim.advance(0.3)
+    reading = sensor.read()
+    assert (reading.x, reading.y, reading.yaw) == pytest.approx((0.0, 1.0, 0.0), abs=0.005)
+
+
+def test_wheel_mismatch_curves_a_straight_drive(sim, rover):
+    mismatch = 0.01
+    track = sim.bases["rover"].base.track
+    sensor = odom(sim, wheel_mismatch=mismatch)
+    finish(sim, rover.move_straight(1.0, 0.25)).result()
+    sim.advance(0.3)
+    reading = sensor.read()
+    distance = pose(sim)[1]
+    # the right wheel counts more: odometry thinks it curved left (counter-clockwise, toward -X)
+    assert reading.yaw == pytest.approx(mismatch * distance / track, rel=0.01)
+    assert reading.x == pytest.approx(-mismatch * distance**2 / (2 * track), rel=0.02)
+    assert reading.y == pytest.approx(distance, abs=0.002)
+
+
+def test_track_m_overrides_the_bases_track(sim, rover):
+    inferred = odom(sim, wheel_mismatch=0.01)
+    given = OdometryHandle(sim, "given", {"base": "rover", "wheel_mismatch": 0.01,
+                                         "track_m": 2 * sim.bases["rover"].base.track})
+    finish(sim, rover.move_straight(1.0, 0.25)).result()
+    assert given.read().yaw == pytest.approx(inferred.read().yaw / 2, rel=1e-6)
+
+
+def test_wheel_errors_cancel_driving_back_and_stay_put_when_parked(sim, rover):
+    sensor = odom(sim, linear_scale_error=0.01, wheel_mismatch=0.001, track_scale_error=-0.01)
+    finish(sim, rover.move_straight(1.0, 0.25)).result()
+    sim.advance(0.3)
+    there = sensor.read()
+    assert (there.y, there.yaw) != (0.0, 0.0)
+    sim.advance(5.0)  # parked: wheels don't turn, so nothing accumulates
+    parked = sensor.read()
+    assert (parked.x, parked.y, parked.yaw) == pytest.approx((there.x, there.y, there.yaw), abs=1e-9)
+    finish(sim, rover.move_straight(-1.0, 0.25)).result()
+    sim.advance(0.3)
+    back = sensor.read()
+    x, y, _ = pose(sim)
+    assert (back.x, back.y, back.yaw) == pytest.approx((x, y, 0.0), abs=1e-4)
+
+
+def test_wheel_mismatch_needs_a_track_width(sim):
+    def build(spec):
+        cart = spec.worldbody.add_body(name="cart", pos=[0, 0, 0.5])
+        cart.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.05], contype=0, conaffinity=0)
+        cart.add_site(name="cart/viam_frame")
+
+    sim.set_contribution("cart", Contribution(build=build))
+    with pytest.raises(RuntimeError, match="set track_m"):
+        OdometryHandle(sim, "odometry", {"base": "cart", "wheel_mismatch": 0.001}).read()
+    sensor = OdometryHandle(sim, "other", {"base": "cart", "wheel_mismatch": 0.001, "track_m": 0.5})
+    assert sensor.read().yaw == 0.0
+
+
+def test_a_base_registers_for_its_odometry_until_closed(sim, rover):
+    assert sim.bases["rover"] is rover
+    rover.close()
+    assert "rover" not in sim.bases
+
+
 def test_heading_drift_accumulates_while_parked(sim, rover):
     sensor = odom(sim, heading_drift_dps=1.0)
     sim.advance(2.0)
