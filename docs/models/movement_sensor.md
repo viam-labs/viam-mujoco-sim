@@ -45,6 +45,10 @@ backing it up the same way returns the odometry to its start exactly, as the
 wheel counts undo themselves.
 
 Sideways motion (a swerve base's) is only scaled by `linear_scale_error`.
+`wheel_mismatch` is meant for differential-drive and Ackermann bases, which
+have a left and a right wheel. A swerve base whose modules sit in one column
+has no track width (the base uses 1 mm), so a mismatch there would read as a
+large, fake yaw rate.
 
 Plausible values for a wheeled indoor robot are `linear_scale_error` 0.01,
 `wheel_mismatch` 0.001 and `track_scale_error` -0.01. Borenstein and Feng

@@ -3,11 +3,20 @@
 Attributes:
   world (string, required)    - name of the viam-labs:mujoco-sim:world component
   base (string, required)     - the viam-labs:mujoco-sim:base it rides on
-  linear_scale_error (float)  - reported speed = true speed x (1 + e) (default 0)
-  heading_drift_dps (float)   - constant yaw-rate bias, deg/s (default 0)
+  linear_scale_error (float)  - each wheel's travel counted x (1 + e): distances
+                                and turns read (1 + e) long (default 0)
+  wheel_mismatch (float)      - right wheel counted x (1 + e/2), left x (1 - e/2):
+                                straights curve; for differential drive (default 0)
+  track_scale_error (float)   - effective track width x (1 + e): turns read
+                                x (1 + e), straights unaffected (default 0)
+  track_m (float)             - track width odometry assumes, m (default: the base's)
+  heading_drift_dps (float)   - constant yaw-rate bias, deg/s, like a gyro's (default 0)
 
+Each physics step the base's true forward speed and yaw rate are split into
+left and right wheel travel, each wheel's count is erred, and the counts are
+turned back into motion, so errors grow with distance and turning, not time.
 Odometry starts at zero where the base is when the sensor starts, a world reset,
-or reset_odometry, with +Y forward. Readings are exact unless drift is set.
+or reset_odometry, with +Y forward. Readings are exact unless an error is set.
 """
 
 import asyncio

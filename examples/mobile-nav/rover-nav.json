@@ -217,8 +217,9 @@
       "attributes": {
         "world": "sim-world",
         "base": "rover",
-        "linear_scale_error": 0.02,
-        "heading_drift_dps": 0.05
+        "linear_scale_error": 0.01,
+        "wheel_mismatch": 0.001,
+        "track_scale_error": -0.01
       }
     },
     {
