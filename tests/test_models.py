@@ -647,6 +647,9 @@ def odometry_config(**attrs):
 def test_movement_sensor_validate():
     deps, _ = MujocoMovementSensor.validate_config(odometry_config())
     assert deps == ["sim-world", "rover"]
+    MujocoMovementSensor.validate_config(
+        odometry_config(linear_scale_error=0.01, wheel_mismatch=0.001, track_scale_error=-0.01, track_m=0.5)
+    )
     for attrs, message in [
         ({"base": ""}, "base"),
         ({"base": 3}, "base"),
@@ -655,6 +658,13 @@ def test_movement_sensor_validate():
         ({"linear_scale_error": True}, "linear_scale_error"),
         ({"heading_drift_dps": float("inf")}, "heading_drift_dps"),
         ({"heading_drift_dps": "fast"}, "heading_drift_dps"),
+        ({"wheel_mismatch": 1}, "wheel_mismatch"),
+        ({"wheel_mismatch": -1.5}, "wheel_mismatch"),
+        ({"wheel_mismatch": "a bit"}, "wheel_mismatch"),
+        ({"track_scale_error": -1}, "track_scale_error"),
+        ({"track_scale_error": float("nan")}, "track_scale_error"),
+        ({"track_m": 0}, "track_m"),
+        ({"track_m": -0.5}, "track_m"),
     ]:
         with pytest.raises(ValueError, match=message):
             MujocoMovementSensor.validate_config(odometry_config(**attrs))

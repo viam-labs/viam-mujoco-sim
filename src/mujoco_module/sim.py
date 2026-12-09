@@ -556,6 +556,7 @@ class SimManager:
         self._prop_dofs: np.ndarray = np.zeros((0, 6), int)
         self.step_callbacks: dict[str, Callable[[float], None]] = {}
         self.arms: dict[str, Any] = {}  # ArmHandle by component name, for its gripper
+        self.bases: dict[str, Any] = {}  # BaseHandle by component name, for its odometry
         self.robots: dict[str, Any] = {}  # RobotHandle by component name, for its arms
         # by robot name: the file's joint and actuator names (unprefixed) an arm
         # or gripper drives, to its component name. Kept here, not in the robot

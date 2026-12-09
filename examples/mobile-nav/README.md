@@ -26,8 +26,10 @@ LIDAR's mount from the frame system and the rover's footprint from the base's
 3. A `viam-labs:mujoco-sim:lidar` framed on the rover, above the chassis
    (`translation.z` over 130 mm; the example uses 160).
 4. A `viam-labs:mujoco-sim:movement_sensor` with `base` set to the rover. Give
-   it some drift (the example uses `linear_scale_error: 0.02` and
-   `heading_drift_dps: 0.05`), or SLAM has nothing to correct.
+   it some wheel odometry error, or SLAM has nothing to correct. The example
+   uses `linear_scale_error: 0.01`, `wheel_mismatch: 0.001` and
+   `track_scale_error: -0.01`, plausible for a real wheeled robot (see
+   [movement_sensor](../../docs/models/movement_sensor.md#how-the-errors-are-applied)).
 
 An overhead `viam-labs:mujoco-sim:camera` aimed at the pen (with `target`) is a
 handy way to watch the rover drive.
@@ -132,9 +134,10 @@ status = await nav.do_command({"command": "get_status"})  # "state": "succeeded"
 - Keep goals clear of walls and obstacles by the rover's half-width plus
   nav-stack's `clearance_m` (0.13 + 0.2 m by default). A goal inside that band
   can't be reached, and nav-stack keeps trying rather than failing it.
-- Heading drift is what SLAM corrects. The example's 0.05 °/s maps cleanly;
-  0.5 °/s smears the walls into rotated copies. See nav-stack's README for
-  tuning.
+- Heading error is what SLAM corrects. The example's odometry is about 1°
+  off in heading after the mapping lap. A `heading_drift_dps` of 0.5 °/s,
+  about 40° over the same lap, smears the walls into rotated copies. See
+  nav-stack's README for tuning.
 
 For a depth camera and bumpers on top of the LIDAR, see
 [Mobile obstacle avoidance](#mobile-obstacle-avoidance).

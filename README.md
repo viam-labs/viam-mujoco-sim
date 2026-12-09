@@ -129,8 +129,9 @@ server, which signs you in to Viam the first time.
 - **Base motion is ideal unless you ask for wheels.** With the default
   `drive: ideal` a base drives exactly as commanded, can't tip over, and
   contacts stop it. With `drive: wheels` it slips and skids like the real
-  thing, but the movement sensor still reads its true motion: odometry drift
-  is set by attributes, not by wheel slip.
+  thing, but the movement sensor still reads its true motion: odometry errors
+  are set by attributes (wheel size, wheel mismatch, track width), not by
+  wheel slip.
 - **A LIDAR scan is one instant.** All rays sample the same sim step, unlike a
   spinning sensor whose points span a rotation.
 - **Depth is ideal.** It has no noise, holes or minimum range, unlike a real
