@@ -84,14 +84,16 @@ fingertip center: use the TCP value from the table above, or for your own
 | `Open` | Latches open and returns at once. |
 | `Grab` | Latches closed and returns `true` at once. |
 | `Stop` | Force grippers release the force; position grippers hold the jaw where it is; suction keeps the vacuum on. |
-| `IsMoving` | True while the jaws move; always false for suction. |
+| `IsMoving` | True while the jaws move or a `SetPercentOpen` is in flight; always false for suction. |
 | `IsHoldingSomething` | See below. |
 | `GetCurrentInputs` / `GoToInputs` | One value: `0` open, `1` closed. |
+| `SetPercentOpen` / `GetPercentOpen` | Position grippers: `0` closed to `1` open, the `get`/`set` opening divided by 100. `SetPercentOpen` waits until the jaw stops (at the target, or blocked); a newer `SetPercentOpen` or `Stop` ends the one in flight. Force and suction grippers: not supported. |
+| `GetProperties` | `percent_open_supported` is true for a position actuator, false for force and suction. |
 | `GetKinematics` | Not supported; RDK falls back to `GetGeometries`. |
 | `GetGeometries` | Its colliding geoms, open and closed, in its frame (see above). A gripper in its arm's or robot's own file (`lite6_gripper`, `aloha`, `tiago`) serves its own bodies' geoms (the subtree below the arm's last link that its actuator drives), from the file settled at its home with the jaw open and closed. |
 | `DoCommand` | `{"command": "measure"}` returns `tcp_mm` (one number), and `jaw_gap_mm` and `finger_reach_mm` (each `{open, closed}`); for suction, `cup_diameter_mm` and `tcp_mm`. It measures a scratch copy of the gripper, never the live sim. `tcp_mm` is the fingertips' distance from the flange when open: set it as the gripper frame's `translation.z`. |
 | `DoCommand` (position) | `{"command": "position"}` returns `{"position": 0-100, 100 = open; "input": 0 or 1}`: the jaw's opening as a percentage of its travel, and the latched open/close command. Handy as a data-capture `docommand_input`. |
-| `DoCommand` (get, set) | The `devrel:so101:gripper` shorthand, which `viam-labs:vla`'s `do_command` gripper speaks. `{"get": true}` returns `{"position": 0-100}`, as above. `{"set": 0-100}` drives the jaw to that opening (100 = open, clamped) and returns `{"position": <the clamped value>}`. A position gripper goes there proportionally, linear in its actuator's ctrl, so a tendon or coupled gripper lands near the value, not on it; a force or suction gripper latches open at 50 or above and closed below. Below 50 also latches `input` to 1. `"wait"` is accepted and ignored: a write never blocks. For `vla:controller`: `{"type": "do_command", "name": "<gripper>", "open_value": 100, "closed_value": 0}`. |
+| `DoCommand` (get, set) | Deprecated in favour of `SetPercentOpen` / `GetPercentOpen`: each logs a warning on its first use and still works. The `devrel:so101:gripper` shorthand, which `viam-labs:vla`'s `do_command` gripper speaks. `{"get": true}` returns `{"position": 0-100}`, as above. `{"set": 0-100}` drives the jaw to that opening (100 = open, clamped) and returns `{"position": <the clamped value>}`. A position gripper goes there proportionally, linear in its actuator's ctrl, so a tendon or coupled gripper lands near the value, not on it; a force or suction gripper latches open at 50 or above and closed below. Below 50 also latches `input` to 1. `"wait"` is accepted and ignored: a write never blocks. For `vla:controller`: `{"type": "do_command", "name": "<gripper>", "open_value": 100, "closed_value": 0}`. |
 
 `IsHoldingSomething` always fills `meta`:
 
