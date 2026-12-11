@@ -39,7 +39,8 @@ repo root.
 
 ## Training
 
-Both jobs use the same dataset. The mujoco-sim gripper reads 100 open, 0 closed, so the controller's `open_value`
+Both jobs use the same dataset. At 20000 steps (about 4.5 epochs on 150 demos) the policies only partly follow the
+bar and scored 11/30 and 12/30; at 100000 steps they scored 17/30 (joints) and 28/30 (ee). The mujoco-sim gripper reads 100 open, 0 closed, so the controller's `open_value`
 and `closed_value` must match `gripper_open` and `gripper_closed`.
 
 The script needs a `lerobot-training` version with `--arms` (0.3.0 or later).
@@ -50,7 +51,7 @@ The script needs a `lerobot-training` version with `--arms` (0.3.0 or later).
 viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-id> \
   --model-name=aloha-handover-joints --model-version=1 --script-name=viam-labs:lerobot-training \
   --version=<version> --container-id=<container-id> \
-  --args=arms="'left-arm right-arm'",grippers="'left-gripper right-gripper'",gripper_open=100,gripper_closed=0,cameras="'scene-cam left-wrist-cam right-wrist-cam'",image_size=224,policy=act,steps=20000,action_space=joints
+  --args=arms="'left-arm right-arm'",grippers="'left-gripper right-gripper'",gripper_open=100,gripper_closed=0,cameras="'scene-cam left-wrist-cam right-wrist-cam'",image_size=224,policy=act,steps=100000,action_space=joints
 ```
 
 `aloha-handover-ee` (20 dims):
@@ -59,12 +60,15 @@ viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-i
 viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-id> \
   --model-name=aloha-handover-ee --model-version=1 --script-name=viam-labs:lerobot-training \
   --version=<version> --container-id=<container-id> \
-  --args=arms="'left-arm right-arm'",grippers="'left-gripper right-gripper'",gripper_open=100,gripper_closed=0,cameras="'scene-cam left-wrist-cam right-wrist-cam'",image_size=224,policy=act,steps=20000,action_space=ee
+  --args=arms="'left-arm right-arm'",grippers="'left-gripper right-gripper'",gripper_open=100,gripper_closed=0,cameras="'scene-cam left-wrist-cam right-wrist-cam'",image_size=224,policy=act,steps=100000,action_space=ee
 ```
 
 ## Controller configs
 
 An `ee` checkpoint is in each arm's base frame, so each limb's `reference_frame` is `<arm>_origin`.
+The demos open with a fast tool-down swing that teleop trails by more than the default lead limit, so the `ee`
+controller raises `safety.max_lead_mm` to 250. Set the `vla` module's `log_level` to `error`: its log traffic
+over the module connection can drop the controller's RPCs mid-run.
 
 ```json
 {"name": "aloha-act-joints", "api": "rdk:service:generic", "model": "viam-labs:vla:controller",
@@ -79,6 +83,7 @@ An `ee` checkpoint is in each arm's base frame, so each limb's `reference_frame`
 {"name": "aloha-act-ee", "api": "rdk:service:generic", "model": "viam-labs:vla:controller",
  "attributes": {"policy_service": "aloha-policy-ee", "action_space": "ee-pose", "motion": "builtin",
    "cameras": ["scene-cam", "left-wrist-cam", "right-wrist-cam"], "fps": 10,
+   "safety": {"max_lead_mm": 250},
    "limbs": [
      {"name": "left", "arm": "left-arm", "frame": "left-gripper", "reference_frame": "left-arm_origin",
       "gripper": {"type": "do_command", "name": "left-gripper", "open_value": 100, "closed_value": 0}},
