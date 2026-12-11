@@ -11,19 +11,23 @@ from dataclasses import dataclass
 
 TASK = "hand the bar from the left arm to the right arm"
 BAR = "bar"
-BAR_LEN_MM, BAR_W_MM = 160.0, 30.0
-END_MM = 50.0  # each gripper grasps this far from the bar's center, along x
-START_X_MM = (-260.0, -180.0)
+BAR_LEN_MM, BAR_W_MM = 240.0, 30.0
+END_MM = 90.0  # each gripper grasps this far from the bar's center, along x (the planner counts the two grippers as colliding closer than ~165 mm apart)
+START_X_MM = (-200.0, -130.0)  # the left tool, END_MM further left, must stay reachable (x >= -290)
 START_Y_MM = (-40.0, 80.0)
 HANDOFF_MM = (0.0, 20.0, 180.0)  # tool point while the bar changes hands (the bar center sits ~10 mm lower)
-TARGET_MM = (220.0, 20.0)  # bar center on the table at the end
-GRASP_Z_MM = 25.0  # tool point height to grasp at (aloha_handover.py's)
+TARGET_MM = (150.0, 20.0)  # the right tool, END_MM further right, must stay reachable at the table (x <= 240)  # bar center on the table at the end
+TABLE_TOP_MM = 2.0  # the table's top face, a hair above the floor plane so the two don't z-fight
+GRASP_Z_MM = 25.0 + TABLE_TOP_MM  # tool point height to grasp at (aloha_handover.py's 25 above a table at 0)
 ABOVE_MM = 100.0  # approach and retreat height
-SPEED_MM_S = 150.0
-CLOSE_S = 1.0  # a grab or an open, then let the jaws settle
-OVERLAP_S = 1.0  # the right arm is moving at least this long before the left reaches the handoff
+HANDOFF_ABOVE_MM = 50.0  # the same at the handoff: the arms can't hold the tool pointing down 100 mm higher there
+SPEED_MM_S = 80.0  # teleop tracks about this fast; 150 left the arm 100+ mm behind and the jaws closed in the air
+SETTLE_S = 2.0  # before a grab or an open: teleop converges on a low pose slowly
+CLOSE_S = 1.5  # a grab or an open, then let the jaws settle
+OVERLAP_S = 5.0  # the right arm is moving at least this long before the left reaches the handoff (from home it first swings the tool down)
+WARMUP_S = 3.0  # the left arm waits this long above the bar: from home the tool swings down, which teleop does slowly
 TOLERANCE_MM = 40.0
-TIME_LIMIT_S = 40.0  # eval's per-episode limit; Task 3 sets it to about 1.5x the expert's measured length
+TIME_LIMIT_S = 43.0  # eval's per-episode limit: 1.5x the expert's 28.2 s, rounded up
 TRAIN_SEEDS = "0-149"
 EVAL_SEEDS = "1000-1029"
 
@@ -66,6 +70,7 @@ class Track:
         return self
 
     def set_grip(self, grip: float) -> "Track":
+        self.hold_until(self.t + SETTLE_S)
         self.knots.append((self.t, self.at, grip))
         return self.hold_until(self.t + CLOSE_S)
 
@@ -89,19 +94,19 @@ def plan(seed: int, left_home: Point, right_home: Point) -> tuple[Track, Track]:
     tx, ty = TARGET_MM
 
     left = Track([(0.0, left_home, 0.0)])
-    left.move((bx - END_MM, by, GRASP_Z_MM + ABOVE_MM)).move((bx - END_MM, by, GRASP_Z_MM)).set_grip(1.0)
+    left.move((bx - END_MM, by, GRASP_Z_MM + ABOVE_MM)).hold_until(WARMUP_S).move((bx - END_MM, by, GRASP_Z_MM)).set_grip(1.0)
     left.move((bx - END_MM, by, hz)).move((hx - END_MM, hy, hz))
     left_arrives = left.t
 
     right = Track([(0.0, right_home, 0.0)])
-    above = (hx + END_MM, hy, hz + ABOVE_MM)
+    above = (hx + END_MM, hy, hz + HANDOFF_ABOVE_MM)
     travel = math.dist(right_home, above) / SPEED_MM_S
     right.hold_until(max(0.0, left_arrives - max(travel, OVERLAP_S)))
     right.move(above).hold_until(left_arrives).move((hx + END_MM, hy, hz)).set_grip(1.0)
 
     left.hold_until(right.t).set_grip(0.0)
     left_open = left.t
-    left.move((hx - END_MM, hy, hz + ABOVE_MM)).move(left_home)
+    left.move((hx - END_MM, hy, hz + HANDOFF_ABOVE_MM))  # stays there: the way home needs a pose teleop can't plan, and a failing plan stalls the right arm too
 
     right.hold_until(left_open).move((tx + END_MM, ty, hz)).move((tx + END_MM, ty, GRASP_Z_MM + 2)).set_grip(0.0)
     right.move((tx + END_MM, ty, GRASP_Z_MM + ABOVE_MM))
@@ -110,7 +115,7 @@ def plan(seed: int, left_home: Point, right_home: Point) -> tuple[Track, Track]:
 
 def scored(bar_mm: Point, holding: bool) -> bool:
     """Success: the bar rests on the table within TOLERANCE_MM of the target and the right gripper let go."""
-    on_table = abs(bar_mm[2] - BAR_W_MM / 2) <= 5.0
+    on_table = abs(bar_mm[2] - (BAR_W_MM / 2 + TABLE_TOP_MM)) <= 5.0
     return not holding and on_table and math.dist(bar_mm[:2], TARGET_MM) <= TOLERANCE_MM
 
 
@@ -119,7 +124,7 @@ async def place_bar(world, seed: int) -> None:
     await world.do_command({"command": "reset"})
     bx, by = bar_start(seed)
     await world.do_command({"command": "set_prop_pose", "prop": BAR,
-                            "position": [bx / 1000, by / 1000, BAR_W_MM / 2000], "orientation_wxyz": [1, 0, 0, 0]})
+                            "position": [bx / 1000, by / 1000, (BAR_W_MM / 2 + TABLE_TOP_MM) / 1000], "orientation_wxyz": [1, 0, 0, 0]})
 
 
 async def bar_mm(world) -> Point:

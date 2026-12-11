@@ -24,22 +24,22 @@
             "type": "cube",
             "size": 0.01,
             "scale": [
-              16,
+              24,
               3,
               3
             ],
             "position": [
-              -0.22,
+              -0.165,
               0.02,
-              0.015
+              0.017
             ],
-            "mass": 0.05,
+            "mass": 0.0002,
             "color": [
               1,
               0,
               0
             ],
-            "static_friction": 2.0
+            "static_friction": 4.0
           }
         ]
       }
@@ -53,7 +53,7 @@
         "translation": {
           "x": 0,
           "y": 0,
-          "z": -10
+          "z": -8
         },
         "geometry": {
           "type": "box",
@@ -174,7 +174,8 @@
       "attributes": {
         "world": "sim-world",
         "arm": "left-arm",
-        "asset": "aloha"
+        "asset": "aloha",
+        "grip_force_n": 20
       },
       "service_configs": [
         {
@@ -205,7 +206,8 @@
       "attributes": {
         "world": "sim-world",
         "arm": "right-arm",
-        "asset": "aloha"
+        "asset": "aloha",
+        "grip_force_n": 20
       },
       "service_configs": [
         {

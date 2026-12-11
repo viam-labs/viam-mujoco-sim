@@ -32,10 +32,12 @@ def test_bar_start_is_seeded_and_in_range():
 
 def test_track_sample_interpolates_and_steps_the_grip():
     t = h.Track([(0.0, (0.0, 0.0, 0.0), 0.0)])
-    t.move((150.0, 0.0, 0.0)).set_grip(1.0)
-    assert t.sample(0.5) == ((75.0, 0.0, 0.0), 0.0)
-    assert t.sample(1.0) == ((150.0, 0.0, 0.0), 1.0)  # the grip steps at the knot
-    assert t.sample(99.0) == ((150.0, 0.0, 0.0), 1.0)
+    d = h.SPEED_MM_S  # one second of travel
+    t.move((d, 0.0, 0.0)).set_grip(1.0)
+    assert t.sample(0.5) == ((d / 2, 0.0, 0.0), 0.0)
+    assert t.sample(1.0) == ((d, 0.0, 0.0), 0.0)  # it settles first
+    assert t.sample(1.0 + h.SETTLE_S) == ((d, 0.0, 0.0), 1.0)  # the grip steps at the knot
+    assert t.sample(99.0) == ((d, 0.0, 0.0), 1.0)
 
 
 @pytest.mark.parametrize("seed", h.seeds(h.TRAIN_SEEDS))
@@ -67,7 +69,7 @@ def test_plan_moves_both_arms_at_once(seed):
 
 def test_scored():
     tx, ty = h.TARGET_MM
-    rest = h.BAR_W_MM / 2
+    rest = h.BAR_W_MM / 2 + h.TABLE_TOP_MM
     assert h.scored((tx + 10, ty - 10, rest), holding=False)
     assert not h.scored((tx + 10, ty, rest), holding=True)
     assert not h.scored((tx + h.TOLERANCE_MM + 1, ty, rest), holding=False)
