@@ -342,6 +342,24 @@ def test_wheels_move_straight_and_spin_on_the_measured_pose(sim, wheeled):
         assert turned_by(before, frame_pose(sim)[2], target) == pytest.approx(target, abs=math.radians(2))
 
 
+def test_wheels_set_true_pose_places_the_base(sim, wheeled):
+    wheeled.set_velocity(0.3, 0.0)
+    sim.advance(0.5)
+    wheeled.set_true_pose(1500, -2000, 90)
+    pose = wheeled.true_pose()
+    assert pose["x"] == pytest.approx(1500, abs=1)
+    assert pose["y"] == pytest.approx(-2000, abs=1)
+    assert pose["theta"] == pytest.approx(90, abs=0.1)
+    assert not wheeled.is_moving()
+    sim.advance(0.5)  # the wheels must not carry it off the pose
+    pose = wheeled.true_pose()
+    assert pose["x"] == pytest.approx(1500, abs=2)
+    assert pose["y"] == pytest.approx(-2000, abs=2)
+    wheeled.set_velocity(0.3, 0.0)  # it drives on from there: forward is world -x
+    sim.advance(1.0)
+    assert wheeled.true_pose()["x"] < 1500 - 100
+
+
 def test_wheels_set_velocity_is_open_loop(sim, wheeled):
     wheeled.set_velocity(0.3, 0.0)
     sim.advance(1.0)
