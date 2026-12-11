@@ -271,16 +271,26 @@
       "frame": {
         "parent": "left-arm",
         "translation": {
-          "x": 0,
-          "y": -60,
-          "z": -40
+          "x": 70,
+          "y": 0,
+          "z": -30
+        },
+        "orientation": {
+          "type": "quaternion",
+          "value": {
+            "w": 0.9397,
+            "x": 0,
+            "y": -0.342,
+            "z": 0
+          }
         }
       },
       "attributes": {
         "world": "sim-world",
         "width": 320,
         "height": 240,
-        "near_m": 0.005
+        "near_m": 0.005,
+        "fov_deg": 80
       },
       "service_configs": [
         {
@@ -303,16 +313,26 @@
       "frame": {
         "parent": "right-arm",
         "translation": {
-          "x": 0,
-          "y": -60,
-          "z": -40
+          "x": -70,
+          "y": 0,
+          "z": -30
+        },
+        "orientation": {
+          "type": "quaternion",
+          "value": {
+            "w": 0.9397,
+            "x": 0,
+            "y": 0.342,
+            "z": 0
+          }
         }
       },
       "attributes": {
         "world": "sim-world",
         "width": 320,
         "height": 240,
-        "near_m": 0.005
+        "near_m": 0.005,
+        "fov_deg": 80
       },
       "service_configs": [
         {

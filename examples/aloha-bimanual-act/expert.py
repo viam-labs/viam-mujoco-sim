@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -30,16 +31,17 @@ import handover as h
 HERE = Path(__file__).parent
 FPS = 10
 SIDES = ("left", "right")
-DOWN = {"o_x": 0.0, "o_y": 0.0, "o_z": -1.0}
-# The jaws close along y, across the bar (at theta 90 they straddle it along x and a fingertip lands on it).
-THETA = {"left": 0.0, "right": 0.0}
+# Pointing down, with the jaws closing along y, across the bar (at theta 90 they straddle it along x and a fingertip
+# lands on it).
+DOWN = {"o_x": 0.0, "o_y": 0.0, "o_z": -1.0, "theta": 0.0}
+REST_S = 1.0  # let the bar settle before scoring
 
 
-def pose(p: h.Point, home: Pose, side: str) -> Pose:
+def pose(p: h.Point, home: Pose) -> Pose:
     """Pointing down, except at the home point itself: the arm starts horizontal and can't hold DOWN there."""
-    if p == (home.x, home.y, home.z):
+    if math.dist(p, (home.x, home.y, home.z)) < 1.0:
         return home
-    return Pose(x=p[0], y=p[1], z=p[2], theta=THETA[side], **DOWN)
+    return Pose(x=p[0], y=p[1], z=p[2], **DOWN)
 
 
 async def episode(robot, seed: int, capture: bool) -> dict:
@@ -53,38 +55,41 @@ async def episode(robot, seed: int, capture: bool) -> dict:
         await g.open()
     home_poses = {s: (await motion.get_pose(f"{s}-gripper", "world")).pose for s in SIDES}
     tracks = h.plan(seed, *((p.x, p.y, p.z) for p in home_poses.values()))
-    duration = max(t.t for t in tracks)
+    planned = max(t.t for t in tracks)
 
     await motion.do_command({"teleop_stop": True})
-    for side, home in home_poses.items():
-        req = MoveRequest(name="builtin", component_name=f"{side}-gripper",
-                          destination=PoseInFrame(reference_frame="world", pose=home))
-        await motion.do_command({"teleop_start": json_format.MessageToJson(req)})
-    if capture:
-        await sensor.do_command({"start_capture": True, "frequency_hz": FPS,
-                                 "tags": [f"cmd:{h.TASK}", f"seed:{seed}"]})
-    grips = dict.fromkeys(SIDES, 0.0)
     t0 = time.monotonic()
     try:
-        for tick in range(int(duration * FPS) + 5):
-            t = tick / FPS
-            samples = [track.sample(t) for track in tracks]
-            await asyncio.gather(*(
-                motion.do_command({"teleop_move": json_format.MessageToJson(
-                    PoseInFrame(reference_frame="world", pose=pose(p, home_poses[side], side))),
-                    "component_name": f"{side}-gripper"})
-                for side, (p, _) in zip(SIDES, samples)))
+        for side, home in home_poses.items():
+            req = MoveRequest(name="builtin", component_name=f"{side}-gripper",
+                              destination=PoseInFrame(reference_frame="world", pose=home))
+            await motion.do_command({"teleop_start": json_format.MessageToJson(req)})
+        if capture:
+            await sensor.do_command({"start_capture": True, "frequency_hz": FPS,
+                                     "tags": [f"cmd:{h.TASK}", f"seed:{seed}"]})
+        grips = dict.fromkeys(SIDES, 0.0)
+        t0 = time.monotonic()
+        for tick in range(int(planned * FPS) + 5):
+            samples = [track.sample(tick / FPS) for track in tracks]
+            calls = [motion.do_command({"teleop_move": json_format.MessageToJson(
+                PoseInFrame(reference_frame="world", pose=pose(p, home_poses[side]))),
+                "component_name": f"{side}-gripper"}) for side, (p, _) in zip(SIDES, samples)]
             for side, (_, grip) in zip(SIDES, samples):
                 if grip != grips[side]:
                     grips[side] = grip
-                    await (grippers[side].grab() if grip else grippers[side].open())
+                    calls.append(grippers[side].grab() if grip else grippers[side].open())
+            await asyncio.gather(*calls)
             await asyncio.sleep(max(0.0, t0 + (tick + 1) / FPS - time.monotonic()))
+        streamed = time.monotonic() - t0
     finally:
-        if capture:
-            await sensor.do_command({"stop_capture": True})
-        await motion.do_command({"teleop_stop": True})
-    await asyncio.sleep(1.0)  # let the bar settle
-    return {"seed": seed, "success": await h.score(world, grippers["right"]), "duration_s": round(duration, 1)}
+        try:
+            if capture:
+                await sensor.do_command({"stop_capture": True})
+        finally:
+            await motion.do_command({"teleop_stop": True})
+    await asyncio.sleep(REST_S)
+    return {"seed": seed, "success": await h.score(world, grippers["right"]), "duration_s": round(streamed, 1),
+            "planned_s": round(planned, 1)}
 
 
 async def main() -> None:

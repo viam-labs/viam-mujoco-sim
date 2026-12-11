@@ -16,7 +16,7 @@ END_MM = 90.0  # each gripper grasps this far from the bar's center, along x (th
 START_X_MM = (-200.0, -130.0)  # the left tool, END_MM further left, must stay reachable (x >= -290)
 START_Y_MM = (-40.0, 80.0)
 HANDOFF_MM = (0.0, 20.0, 180.0)  # tool point while the bar changes hands (the bar center sits ~10 mm lower)
-TARGET_MM = (150.0, 20.0)  # the right tool, END_MM further right, must stay reachable at the table (x <= 240)  # bar center on the table at the end
+TARGET_MM = (150.0, 20.0)  # bar center on the table at the end; the right tool, END_MM further right, must stay reachable (x <= 240)
 TABLE_TOP_MM = 2.0  # the table's top face, a hair above the floor plane so the two don't z-fight
 GRASP_Z_MM = 25.0 + TABLE_TOP_MM  # tool point height to grasp at (aloha_handover.py's 25 above a table at 0)
 ABOVE_MM = 100.0  # approach and retreat height
