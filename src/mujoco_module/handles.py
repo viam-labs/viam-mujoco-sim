@@ -1671,6 +1671,10 @@ class GripperHandle:
         """The jaw joint's position, from open_q to closed_q."""
         return self._sim.run(self._read_jaw)
 
+    def jaw_and_time(self) -> tuple[float, float]:
+        """The jaw's position and the sim time it was read at."""
+        return self._sim.run(lambda: (self._read_jaw(), float(self._sim.data.time)))  # type: ignore[union-attr]
+
     def vacuum(self) -> float:
         """Suction: the commanded vacuum, 0 to 1 of the actuator's maximum."""
         return self._sim.run(lambda: self._ctrl / self._max)

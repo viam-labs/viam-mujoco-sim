@@ -528,12 +528,13 @@ def test_get_and_set_commands_speak_the_so101_shorthand(running_sim):
     assert asyncio.run(gripper.is_holding_something()).meta["input"] == 0.0
 
 
-def test_percent_open_drives_a_position_gripper(running_sim, tmp_path):
+def test_percent_open_drives_a_position_gripper(running_sim, tmp_path, monkeypatch):
     import asyncio
     import json
 
     from grpclib import Status
 
+    from mujoco_module.models import gripper as gripper_model
     from mujoco_module.models.arm import MujocoArm
     from mujoco_module.models.world import MujocoWorld
 
@@ -561,6 +562,14 @@ def test_percent_open_drives_a_position_gripper(running_sim, tmp_path):
             asyncio.run(gripper.set_percent_open(bad))
         assert error.value.grpc_code == Status.INVALID_ARGUMENT
 
+    # a paused sim never steps: the jaw looks still, but that is a timeout, not settled
+    monkeypatch.setattr(gripper_model, "SETTLE_TIMEOUT_S", 0.3)
+    running_sim.pause()
+    with pytest.raises(Exception) as error:
+        asyncio.run(gripper.set_percent_open(0.0))
+    assert error.value.grpc_code == Status.DEADLINE_EXCEEDED
+    running_sim.play()
+
     async def replace_and_stop():
         first = asyncio.ensure_future(gripper.set_percent_open(0.0))
         await asyncio.sleep(0.05)
@@ -578,6 +587,19 @@ def test_percent_open_drives_a_position_gripper(running_sim, tmp_path):
         await gripper.stop()
         await asyncio.wait_for(third, 0.1)
         assert await gripper.is_moving() is False
+
+        # Open, Grab and the "set" DoCommand also replace a move in flight
+        for other, target in ((gripper.open, 0.0), (gripper.grab, 1.0), (lambda: gripper.do_command({"set": 50.0}), 0.0)):
+            move = asyncio.ensure_future(gripper.set_percent_open(target))
+            await asyncio.sleep(0.05)
+            await other()
+            await asyncio.wait_for(move, 0.1)
+
+        # closing the gripper cancels its move too
+        move = asyncio.ensure_future(gripper.set_percent_open(0.0))
+        await asyncio.sleep(0.05)
+        await gripper.close()
+        await asyncio.wait_for(move, 0.1)
 
     asyncio.run(replace_and_stop())
 
