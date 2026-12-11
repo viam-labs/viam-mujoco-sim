@@ -1,9 +1,12 @@
 """examples/aloha-bimanual-act: the handover timeline and scoring (handover.py), and the cell config."""
 
 import importlib.util
+import json
 import sys
 
+import pytest
 from conftest import example_path
+from test_parcel_sort import MODELS, component
 
 
 def load(name):
@@ -65,3 +68,21 @@ def test_scored():
     assert not h.scored((tx + 10, ty, rest), holding=True)
     assert not h.scored((tx + h.TOLERANCE_MM + 1, ty, rest), holding=False)
     assert not h.scored((tx, ty, rest + 50), holding=False)  # still in the air
+
+
+def test_cell_validates_and_captures_both_spaces():
+    cfg = json.loads(example_path("aloha-bimanual-act.json").read_text())
+    for item in cfg["components"]:
+        if item["model"] in MODELS:
+            MODELS[item["model"]].validate_config(component(item))
+    items = {c["name"]: c for c in cfg["components"]}
+    bar = next(p for p in items["sim-world"]["attributes"]["props"] if p["name"] == h.BAR)
+    assert [bar["size"] * s * 1000 for s in bar["scale"]] == pytest.approx([h.BAR_LEN_MM, h.BAR_W_MM, h.BAR_W_MM])
+    assert {c["frame"]["parent"] for n, c in items.items() if n.endswith("wrist-cam")} == {"left-arm", "right-arm"}
+    resources = {(r["resource_name"], r["method"]) for r in items["capture-control"]["attributes"]["resources"]}
+    assert resources == {
+        ("left-arm", "JointPositions"), ("left-arm", "EndPosition"),
+        ("right-arm", "JointPositions"), ("right-arm", "EndPosition"),
+        ("left-gripper", "DoCommand"), ("right-gripper", "DoCommand"),
+        ("scene-cam", "GetImages"), ("left-wrist-cam", "GetImages"), ("right-wrist-cam", "GetImages"),
+    }
