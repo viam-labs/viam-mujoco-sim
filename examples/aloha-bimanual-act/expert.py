@@ -58,7 +58,6 @@ async def episode(robot, seed: int, capture: bool) -> dict:
     planned = max(t.t for t in tracks)
 
     await motion.do_command({"teleop_stop": True})
-    t0 = time.monotonic()
     try:
         for side, home in home_poses.items():
             req = MoveRequest(name="builtin", component_name=f"{side}-gripper",

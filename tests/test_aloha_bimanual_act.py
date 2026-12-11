@@ -92,3 +92,8 @@ def test_cell_validates_and_captures_both_spaces():
         ("left-gripper", "DoCommand"), ("right-gripper", "DoCommand"),
         ("scene-cam", "GetImages"), ("left-wrist-cam", "GetImages"), ("right-wrist-cam", "GetImages"),
     }
+
+
+def test_scripts_import():
+    load("expert")
+    load("eval")

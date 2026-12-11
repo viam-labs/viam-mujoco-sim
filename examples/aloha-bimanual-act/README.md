@@ -1,0 +1,72 @@
+# ALOHA bimanual handover for ACT
+
+A loop for training and running a bimanual policy on Viam. A scripted expert records ALOHA handover demos
+(the left arm lifts a bar off the table, hands it to the right arm mid-air, the right arm sets it down on the
+target) with capture control, one dataset trains an ACT `joints` checkpoint and an ACT `ee` checkpoint, and each
+is scored on held-out seeds through `vla:controller`. The bar to clear is 15 of 30.
+
+| File | What it is |
+|---|---|
+| `aloha-bimanual-act.json` | The cell: the ALOHA, a scene camera, a wrist camera per arm, a bar, `capture-control` |
+| `handover.py` | The geometry, the expert's timeline, and the success check, shared by the scripts |
+| `expert.py` | Streams both arms through the motion service's teleop, one episode per seed, with capture |
+| `eval.py` | Runs a `vla:controller` on the held-out seeds and scores it |
+| `episodes.jsonl`, `ceiling.jsonl`, `eval-<controller>.jsonl` | Written by the scripts: `{seed, success, duration_s, planned_s}` per expert episode, the same for the expert's ceiling run, and `{seed, success, seconds, error}` per eval episode |
+
+Notes on the cell:
+
+- The bar is 240 x 30 x 30 mm and weighs 0.0002 kg. That is a workaround: props have no torsional friction in the
+  module, so a heavier bar twists out of the jaws. Treat the mass as a sim detail, not a measurement.
+- The handoff is in mid-air, with no pedestal. Each gripper holds one end of the bar, 90 mm from its center.
+- Each wrist camera sits to one side of its jaws, tilted 40 degrees, 80 degree field of view, with both jaw tips in view.
+- `TIME_LIMIT_S` (43 s) is `eval.py`'s per-episode limit: 1.5x the expert's run, rounded up.
+
+## Runbook
+
+Start `viam-server` with the cell config only while a stage needs it, and stop it after. Run scripts from the
+repo root.
+
+| Stage | Action |
+|---|---|
+| Cell | Create a machine from `aloha-bimanual-act.json` (replace the module path and the machine placeholders) |
+| Demos | `uv run python examples/aloha-bimanual-act/expert.py <address> <key-id> <key> --seeds 0-149` (one sequence per episode, tagged `seed:<n>` and `cmd:<task>`) |
+| Curate | Build a dataset (for example `aloha-handover-v1`) from the sequences whose `seed:` tag succeeded in `episodes.jsonl` |
+| Train | The two jobs below |
+| Deploy | Each model as a `vla:policy` service plus a `vla:controller` (configs below); run one controller at a time |
+| Ceiling | `uv run python examples/aloha-bimanual-act/expert.py <address> <key-id> <key> --no-capture --seeds 1000-1029` |
+| Evaluate | `uv run python examples/aloha-bimanual-act/eval.py <address> <key-id> <key> --controller aloha-act-joints` (then `aloha-act-ee`); compare to 15/30 and to the ceiling |
+| Iterate | Below the bar: record expert demos on more seeds near the failing bar poses, build dataset v2, retrain |
+
+## Training
+
+Both jobs use the same dataset and the `viam-lerobot-training` script, with
+`policy=act,image_size=224,steps=20000`, `cameras="'scene-cam left-wrist-cam right-wrist-cam'"`,
+`arms="'left-arm right-arm'"`, `grippers="'left-gripper right-gripper'"`, `gripper_open=100,gripper_closed=0`
+(the mujoco-sim gripper reads 100 open, 0 closed; the controller's `open_value` and `closed_value` must match):
+
+- `aloha-handover-joints`: add `action_space=joints` (14 dims)
+- `aloha-handover-ee`: add `action_space=ee` (20 dims)
+
+## Controller configs
+
+An `ee` checkpoint is in each arm's base frame, so each limb's `reference_frame` is `<arm>_origin`.
+
+```json
+{"name": "aloha-act-joints", "api": "rdk:service:generic", "model": "viam-labs:vla:controller",
+ "attributes": {"policy_service": "aloha-policy-joints", "action_space": "joints",
+   "cameras": ["scene-cam", "left-wrist-cam", "right-wrist-cam"], "fps": 10,
+   "limbs": [
+     {"name": "left", "arm": "left-arm", "gripper": {"type": "do_command", "name": "left-gripper", "open_value": 100, "closed_value": 0}},
+     {"name": "right", "arm": "right-arm", "gripper": {"type": "do_command", "name": "right-gripper", "open_value": 100, "closed_value": 0}}]}}
+```
+
+```json
+{"name": "aloha-act-ee", "api": "rdk:service:generic", "model": "viam-labs:vla:controller",
+ "attributes": {"policy_service": "aloha-policy-ee", "action_space": "ee-pose", "motion": "builtin",
+   "cameras": ["scene-cam", "left-wrist-cam", "right-wrist-cam"], "fps": 10,
+   "limbs": [
+     {"name": "left", "arm": "left-arm", "frame": "left-gripper", "reference_frame": "left-arm_origin",
+      "gripper": {"type": "do_command", "name": "left-gripper", "open_value": 100, "closed_value": 0}},
+     {"name": "right", "arm": "right-arm", "frame": "right-gripper", "reference_frame": "right-arm_origin",
+      "gripper": {"type": "do_command", "name": "right-gripper", "open_value": 100, "closed_value": 0}}]}}
+```

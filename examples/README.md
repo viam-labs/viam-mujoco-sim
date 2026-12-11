@@ -18,4 +18,5 @@ registry one from the [main README](../README.md#getting-started). Run scripts f
 | [mobile-nav](mobile-nav/) | `rover-lidar.json`, `rover-nav.json`, `rover-avoid.json`, `rover-avoid-lidar.json`, `husky-lidar.json`, `car-nav.json` | `rover_avoid.py` | Bases in a walled pen: LIDAR, SLAM and navigation, obstacle avoidance; a Husky and a car-like (ackermann) base |
 | [mobile-pick](mobile-pick/) | `husky-ur5e.json` | `mobile_pick.py`, `sensor_check.py` | A UR5e riding a Husky between two tables |
 | [aloha-handover](aloha-handover/) | `aloha-handover.json` | `aloha_handover.py` | The ALOHA: two arms from one robot file pass a block across a table |
+| [aloha-bimanual-act](aloha-bimanual-act/) | `aloha-bimanual-act.json` | `expert.py`, `eval.py` | The ALOHA handing a bar between arms: a scripted expert records demos, ACT policies are trained and scored on held-out seeds |
 | [tiago-pick](tiago-pick/) | `tiago-pick.json` | `tiago_pick.py` | A TIAGo++ carries a block from a low table to a shelf |
