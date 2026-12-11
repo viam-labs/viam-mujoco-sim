@@ -1358,7 +1358,7 @@ class BaseHandle:
             target = np.array([x_mm, y_mm]) / 1000.0
             if self.drive == "wheels":
                 joint = model.joint(self._prefix + "free")
-                q, v = joint.qposadr[0], joint.dofadr[0]
+                q = joint.qposadr[0]
                 c, s = math.cos(dtheta), math.sin(dtheta)
                 turn = np.array([[c, -s], [s, c]])
                 # turn the body about the site, then move the site onto the target
@@ -1368,7 +1368,9 @@ class BaseHandle:
                     quat, np.array([math.cos(dtheta / 2), 0.0, 0.0, math.sin(dtheta / 2)]), data.qpos[q + 3:q + 7]
                 )
                 data.qpos[q + 3:q + 7] = quat
-                data.qvel[v:v + 6] = 0.0
+                # every dof of the base's tree: wheels, steers and casters too
+                root = model.body_rootid[joint.bodyid[0]]
+                data.qvel[model.body_rootid[model.dof_bodyid] == root] = 0.0
             else:
                 joints = [model.joint(self._prefix + name) for name in BASE_JOINTS]
                 data.qpos[joints[2].qposadr[0]] += dtheta
@@ -1380,7 +1382,7 @@ class BaseHandle:
                 for joint in joints:
                     data.qvel[joint.dofadr[0]] = 0.0
             mujoco.mj_forward(model, data)  # before _pose: it reads site_xmat
-            self._pose(data, ids)  # restart yaw unwrapping from the new heading
+            self._pose(data, ids)  # advances the yaw unwrap to the new heading
             self._hold_yaw = None  # don't steer back to the old heading
 
         self._sim.run(apply)
