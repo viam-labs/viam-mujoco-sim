@@ -1,0 +1,429 @@
+{
+  "modules": [
+    {
+      "type": "local",
+      "name": "mujoco-sim",
+      "executable_path": "/ABSOLUTE/PATH/TO/viam-mujoco-sim/run.sh"
+    },
+    {
+      "type": "registry",
+      "name": "viam_capture-control",
+      "module_id": "viam:capture-control",
+      "version": "0.1.1"
+    }
+  ],
+  "components": [
+    {
+      "name": "sim-world",
+      "api": "rdk:component:generic",
+      "model": "viam-labs:mujoco-sim:world",
+      "attributes": {
+        "props": [
+          {
+            "name": "bar",
+            "type": "cube",
+            "size": 0.01,
+            "scale": [
+              24,
+              3,
+              3
+            ],
+            "position": [
+              -0.165,
+              0.02,
+              0.017
+            ],
+            "mass": 0.0002,
+            "color": [
+              1,
+              0,
+              0
+            ],
+            "static_friction": 4.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "table",
+      "api": "rdk:component:generic",
+      "model": "viam-labs:mujoco-sim:obstacle",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": 0,
+          "y": 0,
+          "z": -8
+        },
+        "geometry": {
+          "type": "box",
+          "x": 1400,
+          "y": 800,
+          "z": 20
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "color": [
+          0.4,
+          0.4,
+          0.42
+        ]
+      }
+    },
+    {
+      "name": "aloha",
+      "api": "rdk:component:generic",
+      "model": "viam-labs:mujoco-sim:robot",
+      "frame": {
+        "parent": "world"
+      },
+      "attributes": {
+        "world": "sim-world",
+        "asset": "aloha"
+      }
+    },
+    {
+      "name": "left-arm",
+      "api": "rdk:component:arm",
+      "model": "viam-labs:mujoco-sim:arm",
+      "frame": {
+        "parent": "aloha",
+        "translation": {
+          "x": -469,
+          "y": -19,
+          "z": 20
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "robot": "aloha",
+        "asset": "aloha_left",
+        "max_joint_deg_s": 60
+      },
+      "service_configs": [
+        {
+          "type": "data_manager",
+          "attributes": {
+            "capture_methods": [
+              {
+                "method": "JointPositions",
+                "capture_frequency_hz": 0
+              },
+              {
+                "method": "EndPosition",
+                "capture_frequency_hz": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "right-arm",
+      "api": "rdk:component:arm",
+      "model": "viam-labs:mujoco-sim:arm",
+      "frame": {
+        "parent": "aloha",
+        "translation": {
+          "x": 469,
+          "y": -19,
+          "z": 20
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0,
+            "y": 0,
+            "z": 1,
+            "th": 180
+          }
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "robot": "aloha",
+        "asset": "aloha_right",
+        "max_joint_deg_s": 60
+      },
+      "service_configs": [
+        {
+          "type": "data_manager",
+          "attributes": {
+            "capture_methods": [
+              {
+                "method": "JointPositions",
+                "capture_frequency_hz": 0
+              },
+              {
+                "method": "EndPosition",
+                "capture_frequency_hz": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "left-gripper",
+      "api": "rdk:component:gripper",
+      "model": "viam-labs:mujoco-sim:gripper",
+      "frame": {
+        "parent": "left-arm"
+      },
+      "attributes": {
+        "world": "sim-world",
+        "arm": "left-arm",
+        "asset": "aloha",
+        "grip_force_n": 20
+      },
+      "service_configs": [
+        {
+          "type": "data_manager",
+          "attributes": {
+            "capture_methods": [
+              {
+                "method": "DoCommand",
+                "capture_frequency_hz": 0,
+                "additional_params": {
+                  "docommand_input": {
+                    "get": true
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "right-gripper",
+      "api": "rdk:component:gripper",
+      "model": "viam-labs:mujoco-sim:gripper",
+      "frame": {
+        "parent": "right-arm"
+      },
+      "attributes": {
+        "world": "sim-world",
+        "arm": "right-arm",
+        "asset": "aloha",
+        "grip_force_n": 20
+      },
+      "service_configs": [
+        {
+          "type": "data_manager",
+          "attributes": {
+            "capture_methods": [
+              {
+                "method": "DoCommand",
+                "capture_frequency_hz": 0,
+                "additional_params": {
+                  "docommand_input": {
+                    "get": true
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "scene-cam",
+      "api": "rdk:component:camera",
+      "model": "viam-labs:mujoco-sim:camera",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": 0,
+          "y": -1100,
+          "z": 800
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "target": [
+          0,
+          0,
+          0.15
+        ],
+        "width": 640,
+        "height": 360
+      },
+      "service_configs": [
+        {
+          "type": "data_manager",
+          "attributes": {
+            "capture_methods": [
+              {
+                "method": "GetImages",
+                "capture_frequency_hz": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "left-wrist-cam",
+      "api": "rdk:component:camera",
+      "model": "viam-labs:mujoco-sim:camera",
+      "frame": {
+        "parent": "left-arm",
+        "translation": {
+          "x": 70,
+          "y": 0,
+          "z": -30
+        },
+        "orientation": {
+          "type": "quaternion",
+          "value": {
+            "w": 0.9397,
+            "x": 0,
+            "y": -0.342,
+            "z": 0
+          }
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "width": 320,
+        "height": 240,
+        "near_m": 0.005,
+        "fov_deg": 80
+      },
+      "service_configs": [
+        {
+          "type": "data_manager",
+          "attributes": {
+            "capture_methods": [
+              {
+                "method": "GetImages",
+                "capture_frequency_hz": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "right-wrist-cam",
+      "api": "rdk:component:camera",
+      "model": "viam-labs:mujoco-sim:camera",
+      "frame": {
+        "parent": "right-arm",
+        "translation": {
+          "x": -70,
+          "y": 0,
+          "z": -30
+        },
+        "orientation": {
+          "type": "quaternion",
+          "value": {
+            "w": 0.9397,
+            "x": 0,
+            "y": 0.342,
+            "z": 0
+          }
+        }
+      },
+      "attributes": {
+        "world": "sim-world",
+        "width": 320,
+        "height": 240,
+        "near_m": 0.005,
+        "fov_deg": 80
+      },
+      "service_configs": [
+        {
+          "type": "data_manager",
+          "attributes": {
+            "capture_methods": [
+              {
+                "method": "GetImages",
+                "capture_frequency_hz": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "capture-control",
+      "api": "rdk:component:sensor",
+      "model": "viam:capture-control:capture-control-sensor",
+      "attributes": {
+        "default_capture_frequency_hz": 0,
+        "resources": [
+          {
+            "resource_name": "left-arm",
+            "method": "JointPositions"
+          },
+          {
+            "resource_name": "left-arm",
+            "method": "EndPosition"
+          },
+          {
+            "resource_name": "right-arm",
+            "method": "JointPositions"
+          },
+          {
+            "resource_name": "right-arm",
+            "method": "EndPosition"
+          },
+          {
+            "resource_name": "left-gripper",
+            "method": "DoCommand"
+          },
+          {
+            "resource_name": "right-gripper",
+            "method": "DoCommand"
+          },
+          {
+            "resource_name": "scene-cam",
+            "method": "GetImages"
+          },
+          {
+            "resource_name": "left-wrist-cam",
+            "method": "GetImages"
+          },
+          {
+            "resource_name": "right-wrist-cam",
+            "method": "GetImages"
+          }
+        ]
+      }
+    }
+  ],
+  "services": [
+    {
+      "name": "world-state",
+      "api": "rdk:service:world_state_store",
+      "model": "viam-labs:mujoco-sim:world_state",
+      "attributes": {
+        "world": "sim-world"
+      }
+    },
+    {
+      "name": "builtin",
+      "api": "rdk:service:motion",
+      "model": "rdk:builtin:builtin",
+      "attributes": {}
+    },
+    {
+      "name": "data-manager",
+      "api": "rdk:service:data_manager",
+      "model": "rdk:builtin:builtin",
+      "attributes": {
+        "sync_interval_mins": 0.1,
+        "capture_control_sensor": {
+          "name": "capture-control",
+          "key": "overrides"
+        }
+      },
+      "depends_on": [
+        "capture-control"
+      ]
+    }
+  ]
+}
