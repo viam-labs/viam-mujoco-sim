@@ -24,20 +24,22 @@ sys.path.insert(0, str(Path(__file__).parent))
 import handover as h
 
 HERE = Path(__file__).parent
+RPC_S = 10.0  # a hung controller call fails the seed instead of the whole run
 
 
 async def episode(robot, controller, seed: int) -> dict:
     world = Generic.from_robot(robot, "sim-world")
     right = Gripper.from_robot(robot, "right-gripper")
-    await h.place_bar(world, seed)
-    for side in ("left", "right"):
-        await Gripper.from_robot(robot, f"{side}-gripper").open()
     t0, error, success = time.monotonic(), "", False
     try:
-        await controller.do_command({"command": "start", "task": h.TASK})
+        await h.place_bar(world, seed)
+        for side in ("left", "right"):
+            await Gripper.from_robot(robot, f"{side}-gripper").open()
+        t0 = time.monotonic()
+        await asyncio.wait_for(controller.do_command({"command": "start", "task": h.TASK}), RPC_S)
         while time.monotonic() - t0 < h.TIME_LIMIT_S:
             await asyncio.sleep(1.0)
-            status = await controller.do_command({"command": "status"})
+            status = await asyncio.wait_for(controller.do_command({"command": "status"}), RPC_S)
             if status.get("state") == "error":
                 error = status.get("last_error", "")
                 break
@@ -49,7 +51,7 @@ async def episode(robot, controller, seed: int) -> dict:
     finally:
         seconds = round(time.monotonic() - t0, 1)
         try:
-            await controller.do_command({"command": "stop"})
+            await asyncio.wait_for(controller.do_command({"command": "stop"}), RPC_S)
         except Exception as e:
             error = error or f"stop failed: {e}"
     await asyncio.sleep(1.0)
@@ -63,6 +65,8 @@ def ceiling(seeds: range) -> str:
         return "expert: not measured (run expert.py --no-capture --seeds <the same seeds>)"
     rows = {r["seed"]: r["success"] for r in map(json.loads, path.read_text().splitlines())}
     hits = [rows[s] for s in seeds if s in rows]
+    if not hits:
+        return "expert: not measured on these seeds"
     return f"expert: {sum(hits)}/{len(hits)}"
 
 
@@ -88,7 +92,8 @@ async def main() -> None:
             print(f"seed {seed}: {'ok' if row['success'] else 'FAIL'} {row['error']}", flush=True)
     finally:
         await robot.close()
-    print(f"{a.controller}: {wins}/{len(seeds)} (bar 15/30); {ceiling(seeds)}")
+    bar = " (bar 15/30)" if a.seeds == h.EVAL_SEEDS else ""
+    print(f"{a.controller}: {wins}/{len(seeds)}{bar}; {ceiling(seeds)}")
 
 
 if __name__ == "__main__":

@@ -99,6 +99,8 @@ async def main() -> None:
     p.add_argument("--seeds", default=h.TRAIN_SEEDS)
     p.add_argument("--no-capture", action="store_true")
     a = p.parse_args()
+    if not a.no_capture and set(h.seeds(a.seeds)) & set(h.seeds(h.EVAL_SEEDS)):
+        p.error(f"--seeds overlaps the held-out eval seeds {h.EVAL_SEEDS}: demos there would leak into training")
     out = HERE / ("ceiling.jsonl" if a.no_capture else "episodes.jsonl")
     robot = await RobotClient.at_address(a.address, RobotClient.Options.with_api_key(api_key=a.key, api_key_id=a.key_id))
     wins = n = 0

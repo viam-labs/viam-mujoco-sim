@@ -28,18 +28,18 @@ repo root.
 
 | Stage | Action |
 |---|---|
-| Cell | Create a machine from `aloha-bimanual-act.json` (replace the module path and the machine placeholders) |
+| Cell | Create a machine from `aloha-bimanual-act.json` (replace the module path placeholder) |
 | Demos | `uv run python examples/aloha-bimanual-act/expert.py <address> <key-id> <key> --seeds 0-149` (one sequence per episode, tagged `seed:<n>` and `cmd:<task>`) |
-| Curate | Build a dataset (for example `aloha-handover-v1`) from the sequences whose `seed:` tag succeeded in `episodes.jsonl` |
+| Curate | Build a dataset (for example `aloha-handover-v1`) from the sequences whose `seed:` tag succeeded in `episodes.jsonl` (a rerun seed appends a row and a sequence: go by its latest row and drop the older sequence) |
 | Train | The two jobs below |
 | Deploy | Each model as a `vla:policy` service plus a `vla:controller` (configs below); run one controller at a time |
 | Ceiling | `uv run python examples/aloha-bimanual-act/expert.py <address> <key-id> <key> --no-capture --seeds 1000-1029` |
 | Evaluate | `uv run python examples/aloha-bimanual-act/eval.py <address> <key-id> <key> --controller aloha-act-joints` (then `aloha-act-ee`); compare to 15/30 and to the ceiling |
-| Iterate | Below the bar: record expert demos on more seeds near the failing bar poses, build dataset v2, retrain |
+| Iterate | Below the bar: train longer first (see below); then record expert demos on new training seeds (150 and up, never the eval seeds 1000-1029; `expert.py` refuses them), build dataset v2, retrain |
 
 ## Training
 
-Both jobs use the same dataset. At 20000 steps (about 4.5 epochs on 150 demos) the policies only partly follow the
+Both jobs use the same dataset. At 20000 steps (about 4.5 epochs on the 139 demos that succeeded) the policies only partly follow the
 bar and scored 11/30 and 12/30; at 100000 steps they scored 14-17/30 over two runs (joints) and 28/30 (ee).
 Repeat runs on the same seeds differ by a few episodes. The mujoco-sim gripper reads 100 open, 0 closed, so the controller's `open_value`
 and `closed_value` must match `gripper_open` and `gripper_closed`.
