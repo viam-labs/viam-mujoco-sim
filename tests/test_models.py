@@ -558,6 +558,29 @@ def test_base_reports_its_true_pose(rover_cell):
         run(base.do_command({"command": "teleport"}))
 
 
+def test_base_set_true_pose_places_the_base(rover_cell):
+    _, base = rover_cell
+    run(base.do_command({"command": "set_true_pose", "x": 1500, "y": -2000, "theta": 90}))
+    pose = run(base.do_command({"command": "get_true_pose"}))["pose"]
+    assert pose["x"] == pytest.approx(1500, abs=1)
+    assert pose["y"] == pytest.approx(-2000, abs=1)
+    assert pose["theta"] == pytest.approx(90, abs=0.1)
+    assert not run(base.is_moving())
+    # it still drives from there: forward is now world -x
+    run(base.move_straight(300, 300))
+    pose = run(base.do_command({"command": "get_true_pose"}))["pose"]
+    assert pose["x"] == pytest.approx(1200, abs=10)
+    assert pose["y"] == pytest.approx(-2000, abs=10)
+
+
+def test_base_set_true_pose_rejects_bad_args(rover_cell):
+    _, base = rover_cell
+    with pytest.raises(ValueError, match="x, y and theta"):
+        run(base.do_command({"command": "set_true_pose", "x": 1}))
+    with pytest.raises(ValueError, match="finite"):
+        run(base.do_command({"command": "set_true_pose", "x": float("nan"), "y": 0, "theta": 0}))
+
+
 def test_base_set_power_rejects_nan(rover_cell):
     _, base = rover_cell
     with pytest.raises(ValueError, match="finite"):

@@ -104,6 +104,23 @@ def chassis_xy_yaw(sim):
     return float(site.xpos[0]), float(site.xpos[1]), math.atan2(-forward[0], forward[1])
 
 
+def test_wheels_swerve_set_true_pose_holds_and_drives_on(sim, driven):
+    driven.set_velocity(0.3, 0.0, lateral_mps=0.3)
+    sim.advance(1.0)
+    driven.set_true_pose(1500, -2000, 90)
+    sim.advance(0.5)
+    pose = driven.true_pose()
+    assert pose["x"] == pytest.approx(1500, abs=2)
+    assert pose["y"] == pytest.approx(-2000, abs=2)
+    assert pose["theta"] == pytest.approx(90, abs=0.2)
+    driven.set_velocity(0.3, 0.0)  # forward is now world -x
+    sim.advance(1.5)
+    pose = driven.true_pose()
+    assert pose["x"] < 1500 - 100
+    assert pose["y"] == pytest.approx(-2000, abs=60)
+    assert pose["theta"] == pytest.approx(90, abs=0.5)
+
+
 def test_wheels_swerve_drives_forward_and_sideways_through_friction(sim, driven):
     # once under way (the wheels slip for a few tenths of a second from a standstill),
     # it moves at the commanded speed, in the commanded direction

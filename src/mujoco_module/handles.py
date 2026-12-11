@@ -135,6 +135,8 @@ class _BaseIds:
     steer_qpos: np.ndarray  # swerve: each module's steer joint (ideal: set kinematically)
     steer_dof: np.ndarray
     steer_ctrl: np.ndarray  # swerve, wheels: each module's steer servo
+    joint_qpos: np.ndarray  # ideal: the x, y and yaw joints
+    joint_dof: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -949,6 +951,8 @@ class BaseHandle:
         self._w = 0.0  # latched yaw rate, rad/s
         self._yaw = 0.0  # unwrapped yaw of the viam frame in the spawn frame
         self._goal: _BaseGoal | None = None
+        self._idle_since: float | None = None
+        self._parked: np.ndarray | None = None  # ideal: the x, y, yaw joints held while idle
         self._ids: _BaseIds | None = None
         self._ids_generation = -1
         self._callback_key = f"base:{name}"
@@ -1029,6 +1033,7 @@ class BaseHandle:
         def init(model: mujoco.MjModel, data: mujoco.MjData) -> None:
             data.ctrl[self._resolve(model).ctrl] = 0.0
             self._v = self._u = self._w = self._yaw = self._integral = 0.0
+            self._parked = self._idle_since = None
             self._steer = np.zeros(len(base.modules))
             self._drop_goal(RuntimeError(f"base {name!r} was reset"))
 
@@ -1076,6 +1081,14 @@ class BaseHandle:
             steer_ctrl=np.array(
                 [model.actuator(self._prefix + self._steer_actuators[m.steer]).id for m in self.base.modules]
                 if self.drive == "wheels" else [], dtype=int,
+            ),
+            joint_qpos=np.array(
+                [model.joint(self._prefix + j).qposadr[0] for j in BASE_JOINTS] if self.drive != "wheels" else [],
+                dtype=int,
+            ),
+            joint_dof=np.array(
+                [model.joint(self._prefix + j).dofadr[0] for j in BASE_JOINTS] if self.drive != "wheels" else [],
+                dtype=int,
             ),
         )
 
@@ -1158,6 +1171,23 @@ class BaseHandle:
             sides = v + self._sides * w * self.base.track / 2
             data.ctrl[ids.ctrl] = self._signs * sides / self.base.radius
             return
+        if goal is None and not (self._u or self._v or self._w):
+            # parked: stopped wheels don't give way, so hold the pose against what pushes the
+            # chassis (an arm's reaction load) once the base has come to rest
+            if self._idle_since is None:
+                self._idle_since = data.time
+            slow = not (
+                math.hypot(velocity[3], velocity[4]) > BASE_MOVING_MPS or abs(velocity[2]) > BASE_MOVING_RAD_S
+            )
+            # a steady load keeps the actuator creeping: latch after a short settle regardless
+            if self._parked is None and (slow or data.time - self._idle_since >= 10 * BASE_TAU_S):
+                self._parked = data.qpos[ids.joint_qpos].copy()
+            if self._parked is not None:
+                data.qpos[ids.joint_qpos] = self._parked
+                data.qvel[ids.joint_dof] = 0.0
+                velocity[:] = 0.0  # the swerve wheels' roll follows the base, which isn't moving
+        else:
+            self._parked = self._idle_since = None
         c, s = math.cos(yaw), math.sin(yaw)
         data.ctrl[ids.ctrl] = (self._u * c - self._v * s, self._u * s + self._v * c, self._w)
         if self.swerve:
@@ -1335,6 +1365,58 @@ class BaseHandle:
             return {"x": x, "y": y, "z": z, "theta": theta}
 
         return self._sim.run(read)
+
+    def set_true_pose(self, x_mm: float, y_mm: float, theta_deg: float) -> None:
+        """Put the viam frame at (x_mm, y_mm) in the world, facing theta_deg (as
+        true_pose reports it), at rest. Cancels any move. Odometry is not touched:
+        it dead-reckons velocity, so it reads on from where it was, as after a
+        real robot is carried."""
+        if not all(math.isfinite(v) for v in (x_mm, y_mm, theta_deg)):
+            raise ValueError("x, y and theta must be finite")
+
+        def apply() -> None:
+            self._replace_goal("move was superseded by set_true_pose")
+            self._v = self._u = self._w = 0.0
+            model = self._sim.model
+            data, ids = self._now()
+            mujoco.mj_forward(model, data)  # site_xpos and site_xmat are current
+            now_xy = data.site_xpos[ids.site][:2].copy()
+            axes = data.site_xmat[ids.site].reshape(3, 3)
+            dtheta = math.remainder(
+                math.radians(theta_deg) - math.atan2(axes[1, 0], axes[0, 0]), 2 * math.pi
+            )
+            target = np.array([x_mm, y_mm]) / 1000.0
+            if self.drive == "wheels":
+                joint = model.joint(self._prefix + "free")
+                q = joint.qposadr[0]
+                c, s = math.cos(dtheta), math.sin(dtheta)
+                turn = np.array([[c, -s], [s, c]])
+                # turn the body about the site, then move the site onto the target
+                data.qpos[q:q + 2] = now_xy + turn @ (data.qpos[q:q + 2] - now_xy) + (target - now_xy)
+                quat = np.empty(4)
+                mujoco.mju_mulQuat(
+                    quat, np.array([math.cos(dtheta / 2), 0.0, 0.0, math.sin(dtheta / 2)]), data.qpos[q + 3:q + 7]
+                )
+                data.qpos[q + 3:q + 7] = quat
+                # every dof of the base's tree: wheels, steers and casters too
+                root = model.body_rootid[joint.bodyid[0]]
+                data.qvel[model.body_rootid[model.dof_bodyid] == root] = 0.0
+            else:
+                joints = [model.joint(self._prefix + name) for name in BASE_JOINTS]
+                data.qpos[joints[2].qposadr[0]] += dtheta
+                mujoco.mj_kinematics(model, data)  # the hinge turns about the site's xy
+                # the slides run along the spawn frame's x and y
+                delta = self._spawn[:2, :2].T @ (target - data.site_xpos[ids.site][:2])
+                data.qpos[joints[0].qposadr[0]] += delta[0]
+                data.qpos[joints[1].qposadr[0]] += delta[1]
+                for joint in joints:
+                    data.qvel[joint.dofadr[0]] = 0.0
+            mujoco.mj_forward(model, data)  # before _pose: it reads site_xmat
+            self._pose(data, ids)  # advances the yaw unwrap to the new heading
+            self._hold_yaw = None  # don't steer back to the old heading
+            self._parked = self._idle_since = None  # park at the new pose
+
+        self._sim.run(apply)
 
 
 def _jointed(body: Any) -> list[Any]:

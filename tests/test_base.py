@@ -342,6 +342,24 @@ def test_wheels_move_straight_and_spin_on_the_measured_pose(sim, wheeled):
         assert turned_by(before, frame_pose(sim)[2], target) == pytest.approx(target, abs=math.radians(2))
 
 
+def test_wheels_set_true_pose_places_the_base(sim, wheeled):
+    wheeled.set_velocity(0.3, 0.0)
+    sim.advance(0.5)
+    wheeled.set_true_pose(1500, -2000, 90)
+    pose = wheeled.true_pose()
+    assert pose["x"] == pytest.approx(1500, abs=1)
+    assert pose["y"] == pytest.approx(-2000, abs=1)
+    assert pose["theta"] == pytest.approx(90, abs=0.1)
+    assert not wheeled.is_moving()
+    sim.advance(0.5)  # the wheels must not carry it off the pose
+    pose = wheeled.true_pose()
+    assert pose["x"] == pytest.approx(1500, abs=2)
+    assert pose["y"] == pytest.approx(-2000, abs=2)
+    wheeled.set_velocity(0.3, 0.0)  # it drives on from there: forward is world -x
+    sim.advance(1.0)
+    assert wheeled.true_pose()["x"] < 1500 - 100
+
+
 def test_wheels_set_velocity_is_open_loop(sim, wheeled):
     wheeled.set_velocity(0.3, 0.0)
     sim.advance(1.0)
@@ -422,3 +440,94 @@ def test_ackermann_base_turns_no_tighter_than_its_radius(sim):
         car.set_velocity(0.2, 0.0, 0.1)
     with pytest.raises(ValueError, match="spin"):
         car.spin(1.0, 30.0)
+
+
+def push(sim, name="rover", force=(15.0, -10.0, 0.0), torque=(0.0, 0.0, 4.0)):
+    """Shove the chassis, as a swinging arm's reaction load does."""
+    body = int(sim.model.joint(f"{name}/x").bodyid[0])
+    sim.data.xfrc_applied[body, :3] = force
+    sim.data.xfrc_applied[body, 3:] = torque
+
+
+def test_parked_base_holds_against_external_loads(sim, rover):
+    rover.set_velocity(0.2, 0.3)
+    sim.advance(0.5)
+    rover.stop()
+    sim.advance(0.5)
+    x0, y0, yaw0 = pose(sim)
+    push(sim)
+    sim.advance(1.0)
+    x, y, yaw = pose(sim)
+    assert math.hypot(x - x0, y - y0) <= 0.001
+    assert abs(yaw - yaw0) <= math.radians(0.1)
+    assert not rover.is_moving()
+
+
+def test_hold_is_released_by_new_commands(sim, rover):
+    rover.set_velocity(0.2, 0.0)
+    sim.advance(0.3)
+    rover.stop()
+    sim.advance(0.5)
+    push(sim)
+    sim.advance(0.2)
+    sim.data.xfrc_applied[:] = 0.0
+    rover.set_velocity(0.2, 0.0)
+    y0 = pose(sim)[1]
+    sim.advance(1.0)
+    assert pose(sim)[1] - y0 == pytest.approx(0.2, abs=0.02)
+    assert rover.is_moving()
+    finish(sim, rover.move_straight(0.3, 0.2))
+    assert pose(sim)[1] - y0 > 0.4
+    finish(sim, rover.spin(math.radians(90), math.radians(45)))
+    settle(sim)
+    # parked again after the moves
+    x1, y1, yaw1 = pose(sim)
+    push(sim)
+    sim.advance(1.0)
+    assert math.hypot(pose(sim)[0] - x1, pose(sim)[1] - y1) <= 0.001
+    assert abs(pose(sim)[2] - yaw1) <= math.radians(0.1)
+
+
+def test_set_true_pose_then_idle_holds_the_new_pose(sim, rover):
+    rover.set_true_pose(500, 300, 40)
+    sim.advance(0.2)
+    before = pose(sim)
+    push(sim)
+    sim.advance(1.0)
+    after = pose(sim)
+    assert math.hypot(after[0] - before[0], after[1] - before[1]) <= 0.001
+    assert abs(after[2] - before[2]) <= math.radians(0.1)
+    assert rover.true_pose()["x"] == pytest.approx(500, abs=2)
+
+
+def test_constant_load_present_at_stop_still_parks(sim, rover):
+    rover.set_velocity(0.2, 0.3)
+    sim.advance(0.5)
+    push(sim, force=(15.0, 0.0, 0.0), torque=(0.0, 0.0, 4.0))
+    rover.stop()
+    sim.advance(0.3)  # brief settle
+    x0, y0, yaw0 = pose(sim)
+    sim.advance(2.0)
+    x, y, yaw = pose(sim)
+    assert math.hypot(x - x0, y - y0) <= 0.001
+    assert abs(yaw - yaw0) <= math.radians(0.1)
+    assert not rover.is_moving()
+
+
+def test_sinusoidal_load_through_the_stop_still_parks(sim, rover):
+    def run(seconds):
+        for _ in range(round(seconds / 0.002)):
+            t = sim.data.time
+            push(sim, force=(10 * math.sin(6 * t), 8 * math.cos(5 * t), 0.0),
+                 torque=(0.0, 0.0, 2 * math.sin(7 * t)))
+            sim.advance(0.002)
+
+    rover.set_velocity(0.2, 0.0)
+    run(0.3)
+    rover.stop()
+    run(0.1)
+    x0, y0, yaw0 = pose(sim)
+    run(5.0)
+    x, y, yaw = pose(sim)
+    assert math.hypot(x - x0, y - y0) <= 0.001
+    assert abs(yaw - yaw0) <= math.radians(0.1)

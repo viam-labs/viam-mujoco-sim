@@ -87,7 +87,13 @@ Cameras, LIDARs and odometry all use this frame.
   can't tip, slip or fall. The file's actuators are dropped; the wheels and
   casters collide with nothing and turn by the distance their side travelled.
   The chassis's own geoms still collide: it pushes props and stops at walls.
-- **`wheels`**. The chassis is free, and each driven wheel has a velocity
+  **Parked hold:** once the base is idle (stopped, zero velocity, no move or
+  `set_true_pose` in progress) and at rest, it holds that pose against external
+  forces such as the reaction loads of an arm or waist mounted on it (within
+  1 mm and 0.1°). Any new velocity command or move releases the hold, and the
+  base parks again where it stops. Applies to swerve bases in ideal drive too. The hold pins the joints, so an IMU on
+  the chassis still reads the push as an acceleration (F/m), though the base does not move.
+- **`wheels`** (no parked hold: a parked base is held only by its wheel actuators and floor friction). The chassis is free, and each driven wheel has a velocity
   actuator: the file's, or one the module adds with its torque capped at the
   wheel's share of traction (μ × mass × g × radius / wheel count). `SetPower`
   and `SetVelocity` turn the wheels at `(v ∓ ω × track / 2) / radius` and
@@ -217,4 +223,4 @@ This one sits 120 mm ahead of the origin and 150 mm up:
 | `IsMoving` | True while the base is commanded to move or is moving. |
 | `GetProperties` | Width is the track, 0 turning radius, wheel circumference 2π × radius (Rover: 0.356 m and 0.381 m; Husky: 0.555 m and 1.037 m). |
 | `GetGeometries` | One box around the chassis's collision geoms, not the wheels or casters, in the base's frame (Rover: 260 x 300 x 100 mm, centered 80 mm up). With `planning_geometry` `"mesh"`, those geoms' convex hulls (a primitive tessellated) as one mesh instead. |
-| `DoCommand` | `{"command": "get_true_pose"}` returns `{"pose": {"x", "y", "z", "theta"}}`: the base frame's true pose in the world frame, read from the physics rather than odometry, in millimetres and degrees. For checking a SLAM or odometry estimate against ground truth. |
+| `DoCommand` | `{"command": "get_true_pose"}` returns `{"pose": {"x", "y", "z", "theta"}}`: the base frame's true pose in the world frame, read from the physics rather than odometry, in millimetres and degrees. For checking a SLAM or odometry estimate against ground truth. `{"command": "set_true_pose", "x", "y", "theta"}` (mm, mm, degrees, the `get_true_pose` convention) puts the base there at rest, cancels any move and leaves odometry alone; it returns the new true pose. The jump ignores collisions: a pose overlapping a wall or prop leaves the base in penetration, and props resting on the base stay behind. For resetting test runs to random start poses. |
