@@ -498,3 +498,35 @@ def test_set_true_pose_then_idle_holds_the_new_pose(sim, rover):
     assert math.hypot(after[0] - before[0], after[1] - before[1]) <= 0.001
     assert abs(after[2] - before[2]) <= math.radians(0.1)
     assert rover.true_pose()["x"] == pytest.approx(500, abs=2)
+
+
+def test_constant_load_present_at_stop_still_parks(sim, rover):
+    rover.set_velocity(0.2, 0.3)
+    sim.advance(0.5)
+    push(sim, force=(15.0, 0.0, 0.0), torque=(0.0, 0.0, 4.0))
+    rover.stop()
+    sim.advance(0.3)  # brief settle
+    x0, y0, yaw0 = pose(sim)
+    sim.advance(2.0)
+    x, y, yaw = pose(sim)
+    assert math.hypot(x - x0, y - y0) <= 0.001
+    assert abs(yaw - yaw0) <= math.radians(0.1)
+    assert not rover.is_moving()
+
+
+def test_sinusoidal_load_through_the_stop_still_parks(sim, rover):
+    rover.set_velocity(0.2, 0.3)
+    for i in range(250):
+        s = math.sin(2 * math.pi * 1.5 * sim.data.time)
+        push(sim, force=(10.0 + 10.0 * s, 0.0, 0.0), torque=(0.0, 0.0, 2.0 + 2.0 * s))
+        if i == 100:
+            rover.stop()
+        sim.advance(0.002)
+    x0, y0, yaw0 = pose(sim)
+    for _ in range(1000):
+        s = math.sin(2 * math.pi * 1.5 * sim.data.time)
+        push(sim, force=(10.0 + 10.0 * s, 0.0, 0.0), torque=(0.0, 0.0, 2.0 + 2.0 * s))
+        sim.advance(0.005)
+    x, y, yaw = pose(sim)
+    assert math.hypot(x - x0, y - y0) <= 0.001
+    assert abs(yaw - yaw0) <= math.radians(0.1)

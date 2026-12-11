@@ -951,6 +951,7 @@ class BaseHandle:
         self._w = 0.0  # latched yaw rate, rad/s
         self._yaw = 0.0  # unwrapped yaw of the viam frame in the spawn frame
         self._goal: _BaseGoal | None = None
+        self._idle_since: float | None = None
         self._parked: np.ndarray | None = None  # ideal: the x, y, yaw joints held while idle
         self._ids: _BaseIds | None = None
         self._ids_generation = -1
@@ -1032,7 +1033,7 @@ class BaseHandle:
         def init(model: mujoco.MjModel, data: mujoco.MjData) -> None:
             data.ctrl[self._resolve(model).ctrl] = 0.0
             self._v = self._u = self._w = self._yaw = self._integral = 0.0
-            self._parked = None
+            self._parked = self._idle_since = None
             self._steer = np.zeros(len(base.modules))
             self._drop_goal(RuntimeError(f"base {name!r} was reset"))
 
@@ -1173,15 +1174,20 @@ class BaseHandle:
         if goal is None and not (self._u or self._v or self._w):
             # parked: stopped wheels don't give way, so hold the pose against what pushes the
             # chassis (an arm's reaction load) once the base has come to rest
-            if self._parked is None and not (
+            if self._idle_since is None:
+                self._idle_since = data.time
+            slow = not (
                 math.hypot(velocity[3], velocity[4]) > BASE_MOVING_MPS or abs(velocity[2]) > BASE_MOVING_RAD_S
-            ):
+            )
+            # a steady load keeps the actuator creeping: latch after a short settle regardless
+            if self._parked is None and (slow or data.time - self._idle_since >= 10 * BASE_TAU_S):
                 self._parked = data.qpos[ids.joint_qpos].copy()
             if self._parked is not None:
                 data.qpos[ids.joint_qpos] = self._parked
                 data.qvel[ids.joint_dof] = 0.0
+                velocity[:] = 0.0  # the swerve wheels' roll follows the base, which isn't moving
         else:
-            self._parked = None
+            self._parked = self._idle_since = None
         c, s = math.cos(yaw), math.sin(yaw)
         data.ctrl[ids.ctrl] = (self._u * c - self._v * s, self._u * s + self._v * c, self._w)
         if self.swerve:
@@ -1408,7 +1414,7 @@ class BaseHandle:
             mujoco.mj_forward(model, data)  # before _pose: it reads site_xmat
             self._pose(data, ids)  # advances the yaw unwrap to the new heading
             self._hold_yaw = None  # don't steer back to the old heading
-            self._parked = None  # park at the new pose
+            self._parked = self._idle_since = None  # park at the new pose
 
         self._sim.run(apply)
 
