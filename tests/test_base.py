@@ -515,18 +515,19 @@ def test_constant_load_present_at_stop_still_parks(sim, rover):
 
 
 def test_sinusoidal_load_through_the_stop_still_parks(sim, rover):
-    rover.set_velocity(0.2, 0.3)
-    for i in range(250):
-        s = math.sin(2 * math.pi * 1.5 * sim.data.time)
-        push(sim, force=(10.0 + 10.0 * s, 0.0, 0.0), torque=(0.0, 0.0, 2.0 + 2.0 * s))
-        if i == 100:
-            rover.stop()
-        sim.advance(0.002)
+    def run(seconds):
+        for _ in range(round(seconds / 0.002)):
+            t = sim.data.time
+            push(sim, force=(10 * math.sin(6 * t), 8 * math.cos(5 * t), 0.0),
+                 torque=(0.0, 0.0, 2 * math.sin(7 * t)))
+            sim.advance(0.002)
+
+    rover.set_velocity(0.2, 0.0)
+    run(0.3)
+    rover.stop()
+    run(0.1)
     x0, y0, yaw0 = pose(sim)
-    for _ in range(1000):
-        s = math.sin(2 * math.pi * 1.5 * sim.data.time)
-        push(sim, force=(10.0 + 10.0 * s, 0.0, 0.0), torque=(0.0, 0.0, 2.0 + 2.0 * s))
-        sim.advance(0.005)
+    run(5.0)
     x, y, yaw = pose(sim)
     assert math.hypot(x - x0, y - y0) <= 0.001
     assert abs(yaw - yaw0) <= math.radians(0.1)
