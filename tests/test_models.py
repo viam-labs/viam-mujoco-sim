@@ -276,28 +276,6 @@ def test_move_through_without_waiting_at_the_end_returns_at_once(running_sim):
     assert run(arm.get_joint_positions()).values == pytest.approx([-10, 0, 90, 0, 90, 0], abs=0.6)
 
 
-def test_move_to_joint_positions_without_waiting_returns_at_once(running_sim):
-    """A policy controller sends a setpoint every tick with wait false (the vla
-    controller sends wait, waitAtEnd and interpolate all false) and replaces it
-    on the next tick; blocking until the arm settles eats the tick budget."""
-    from viam.components.arm import JointPositions
-
-    MujocoWorld.new(config("sim-world", {"props": [BLOCK]}), {})
-    arm = MujocoArm.new(
-        config("pick-arm", {"world": "sim-world", "asset": "lite6", "max_joint_deg_s": 30}), {}
-    )
-    for nowait in ({"wait": False}, {"waitAtEnd": False}):
-        run(arm.move_to_joint_positions(JointPositions(values=[0, 0, 90, 0, 90, 0])))
-        start = time.monotonic()
-        run(arm.move_to_joint_positions(JointPositions(values=[20, 0, 90, 0, 90, 0]), extra=nowait))
-        assert time.monotonic() - start < 0.3  # 20 deg at 30 deg/s takes 0.67 s
-        assert run(arm.get_joint_positions()).values[0] < 15  # still on its way
-        deadline = time.monotonic() + 5
-        while abs(run(arm.get_joint_positions()).values[0] - 20) > 0.6 and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert run(arm.get_joint_positions()).values == pytest.approx([20, 0, 90, 0, 90, 0], abs=0.6)
-
-
 def test_chained_moves_without_waiting_keep_pace(running_sim):
     """Teleop sends a no-wait move every cycle; each must continue from where the
     last was heading (the commanded pose), not restart from the lagging measured

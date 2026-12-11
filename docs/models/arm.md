@@ -105,7 +105,7 @@ as it drives, so plan arm moves in the base's frame; see
 | Method | Notes |
 |---|---|
 | `GetJointPositions` | Degrees (mm for a slide joint). |
-| `MoveToJointPositions` | Returns when the arm arrives, or fails after `move_timeout_sec`. With extra `{"wait": false}` or `{"waitAtEnd": false}` (as a policy controller sends every tick) it sets the target and returns at once. |
+| `MoveToJointPositions` | Returns when the arm arrives, or fails after `move_timeout_sec`. |
 | `MoveThroughJointPositions` | Pushes waypoints at `robot_control_freq_hz`; used by the motion service. With extra `{"waitAtEnd": false}` (as the motion service's teleop sends) it returns at once and the next move continues from the commanded pose. |
 | `MoveThroughJointPositionsStreamed` | Follows timestamped points in sim time; each batch plays straight after the last. |
 | `GetEndPosition` | Viam's end-effector frame (the flange with `flange_offset`) in the arm's frame, in mm. |
