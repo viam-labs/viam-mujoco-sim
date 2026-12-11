@@ -419,9 +419,15 @@ class MujocoArm(Arm, EasyResource):
     ) -> None:
         targets = _finite_si(positions.values, self._scale, "joint positions")
         handle = self._h()
+        extra = kwargs.get("extra") or {}
+        # a policy controller sends a setpoint every tick and replaces it on the next:
+        # waiting for the arm to settle would eat its tick budget
+        nowait = extra.get("wait") is False or extra.get("waitAtEnd") is False
         self._moving_count += 1
         try:
             await asyncio.to_thread(handle.set_joint_targets, targets)
+            if nowait:
+                return
             if await self._wait_for_joint_targets(
                 handle, targets, self._tolerance_rad, self._move_timeout
             ):
