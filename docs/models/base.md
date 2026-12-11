@@ -87,7 +87,12 @@ Cameras, LIDARs and odometry all use this frame.
   can't tip, slip or fall. The file's actuators are dropped; the wheels and
   casters collide with nothing and turn by the distance their side travelled.
   The chassis's own geoms still collide: it pushes props and stops at walls.
-- **`wheels`**. The chassis is free, and each driven wheel has a velocity
+  **Parked hold:** once the base is idle (stopped, zero velocity, no move or
+  `set_true_pose` in progress) and at rest, it holds that pose against external
+  forces such as the reaction loads of an arm or waist mounted on it (within
+  1 mm and 0.1°). Any new velocity command or move releases the hold, and the
+  base parks again where it stops. Applies to swerve bases in ideal drive too.
+- **`wheels`** (no parked hold: a parked base is held only by its wheel actuators and floor friction). The chassis is free, and each driven wheel has a velocity
   actuator: the file's, or one the module adds with its torque capped at the
   wheel's share of traction (μ × mass × g × radius / wheel count). `SetPower`
   and `SetVelocity` turn the wheels at `(v ∓ ω × track / 2) / radius` and

@@ -135,6 +135,8 @@ class _BaseIds:
     steer_qpos: np.ndarray  # swerve: each module's steer joint (ideal: set kinematically)
     steer_dof: np.ndarray
     steer_ctrl: np.ndarray  # swerve, wheels: each module's steer servo
+    joint_qpos: np.ndarray  # ideal: the x, y and yaw joints
+    joint_dof: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -949,6 +951,7 @@ class BaseHandle:
         self._w = 0.0  # latched yaw rate, rad/s
         self._yaw = 0.0  # unwrapped yaw of the viam frame in the spawn frame
         self._goal: _BaseGoal | None = None
+        self._parked: np.ndarray | None = None  # ideal: the x, y, yaw joints held while idle
         self._ids: _BaseIds | None = None
         self._ids_generation = -1
         self._callback_key = f"base:{name}"
@@ -1029,6 +1032,7 @@ class BaseHandle:
         def init(model: mujoco.MjModel, data: mujoco.MjData) -> None:
             data.ctrl[self._resolve(model).ctrl] = 0.0
             self._v = self._u = self._w = self._yaw = self._integral = 0.0
+            self._parked = None
             self._steer = np.zeros(len(base.modules))
             self._drop_goal(RuntimeError(f"base {name!r} was reset"))
 
@@ -1076,6 +1080,14 @@ class BaseHandle:
             steer_ctrl=np.array(
                 [model.actuator(self._prefix + self._steer_actuators[m.steer]).id for m in self.base.modules]
                 if self.drive == "wheels" else [], dtype=int,
+            ),
+            joint_qpos=np.array(
+                [model.joint(self._prefix + j).qposadr[0] for j in BASE_JOINTS] if self.drive != "wheels" else [],
+                dtype=int,
+            ),
+            joint_dof=np.array(
+                [model.joint(self._prefix + j).dofadr[0] for j in BASE_JOINTS] if self.drive != "wheels" else [],
+                dtype=int,
             ),
         )
 
@@ -1158,6 +1170,18 @@ class BaseHandle:
             sides = v + self._sides * w * self.base.track / 2
             data.ctrl[ids.ctrl] = self._signs * sides / self.base.radius
             return
+        if goal is None and not (self._u or self._v or self._w):
+            # parked: stopped wheels don't give way, so hold the pose against what pushes the
+            # chassis (an arm's reaction load) once the base has come to rest
+            if self._parked is None and not (
+                math.hypot(velocity[3], velocity[4]) > BASE_MOVING_MPS or abs(velocity[2]) > BASE_MOVING_RAD_S
+            ):
+                self._parked = data.qpos[ids.joint_qpos].copy()
+            if self._parked is not None:
+                data.qpos[ids.joint_qpos] = self._parked
+                data.qvel[ids.joint_dof] = 0.0
+        else:
+            self._parked = None
         c, s = math.cos(yaw), math.sin(yaw)
         data.ctrl[ids.ctrl] = (self._u * c - self._v * s, self._u * s + self._v * c, self._w)
         if self.swerve:
@@ -1384,6 +1408,7 @@ class BaseHandle:
             mujoco.mj_forward(model, data)  # before _pose: it reads site_xmat
             self._pose(data, ids)  # advances the yaw unwrap to the new heading
             self._hold_yaw = None  # don't steer back to the old heading
+            self._parked = None  # park at the new pose
 
         self._sim.run(apply)
 
