@@ -38,9 +38,10 @@ def test_track_sample_interpolates_and_steps_the_grip():
     assert t.sample(99.0) == ((150.0, 0.0, 0.0), 1.0)
 
 
-def test_plan_hands_over_without_dropping():
-    left, right = h.plan(7, LEFT_HOME, RIGHT_HOME)
-    bx, by = h.bar_start(7)
+@pytest.mark.parametrize("seed", h.seeds(h.TRAIN_SEEDS))
+def test_plan_hands_over_without_dropping(seed):
+    left, right = h.plan(seed, LEFT_HOME, RIGHT_HOME)
+    bx, by = h.bar_start(seed)
     grasp = next(k for k in left.knots if k[2] == 1.0)
     assert grasp[1] == (bx - h.END_MM, by, h.GRASP_Z_MM)
     left_open = next(k[0] for k in left.knots if k[0] > grasp[0] and k[2] == 0.0)
@@ -53,12 +54,15 @@ def test_plan_hands_over_without_dropping():
     assert place[1] == (tx + h.END_MM, ty, h.GRASP_Z_MM + 2)
 
 
-def test_plan_moves_both_arms_at_once():
-    left, right = h.plan(7, LEFT_HOME, RIGHT_HOME)
+@pytest.mark.parametrize("seed", h.seeds(h.TRAIN_SEEDS))
+def test_plan_moves_both_arms_at_once(seed):
+    left, right = h.plan(seed, LEFT_HOME, RIGHT_HOME)
     hx, hy, hz = h.HANDOFF_MM
     left_arrives = next(k[0] for k in left.knots if k[1] == (hx - h.END_MM, hy, hz))
     right_starts = max(k[0] for k in right.knots if k[1] == RIGHT_HOME)  # its last knot at home
     assert left_arrives - right_starts >= h.OVERLAP_S
+    right_descends = next(k[0] for k in right.knots if k[1] == (hx + h.END_MM, hy, hz))
+    assert right_descends >= left_arrives  # the right goes down only once the left is there
 
 
 def test_scored():

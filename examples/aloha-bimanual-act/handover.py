@@ -15,7 +15,7 @@ BAR_LEN_MM, BAR_W_MM = 160.0, 30.0
 END_MM = 50.0  # each gripper grasps this far from the bar's center, along x
 START_X_MM = (-260.0, -180.0)
 START_Y_MM = (-40.0, 80.0)
-HANDOFF_MM = (0.0, 20.0, 180.0)  # bar center while it changes hands
+HANDOFF_MM = (0.0, 20.0, 180.0)  # tool point while the bar changes hands (the bar center sits ~10 mm lower)
 TARGET_MM = (220.0, 20.0)  # bar center on the table at the end
 GRASP_Z_MM = 25.0  # tool point height to grasp at (aloha_handover.py's)
 ABOVE_MM = 100.0  # approach and retreat height
@@ -71,6 +71,8 @@ class Track:
 
     def sample(self, t: float) -> tuple[Point, float]:
         prev = self.knots[0]
+        if t <= prev[0]:
+            return prev[1], prev[2]
         for knot in self.knots:
             if knot[0] <= t:
                 prev = knot
