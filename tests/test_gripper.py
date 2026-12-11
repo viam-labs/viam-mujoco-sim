@@ -526,3 +526,117 @@ def test_get_and_set_commands_speak_the_so101_shorthand(running_sim):
     settle(gripper)
     assert asyncio.run(gripper.do_command({"get": True}))["position"] == pytest.approx(100.0, abs=1.0)
     assert asyncio.run(gripper.is_holding_something()).meta["input"] == 0.0
+
+
+def test_percent_open_drives_a_position_gripper(running_sim, tmp_path, monkeypatch):
+    import asyncio
+    import json
+
+    from grpclib import Status
+
+    from mujoco_module.models import gripper as gripper_model
+    from mujoco_module.models.arm import MujocoArm
+    from mujoco_module.models.world import MujocoWorld
+
+    def config(name, attrs):
+        return ComponentConfig(name=name, attributes=dict_to_struct(attrs))
+
+    (tmp_path / "arm.xml").write_text(POSITION_GRIPPER_MJCF)
+    (tmp_path / "arm.json").write_text(json.dumps(ONE_JOINT_SVA))
+    MujocoWorld.new(config("sim-world", {"real_time": False}), {})
+    arm = {"world": "sim-world", "mjcf": str(tmp_path / "arm.xml"), "kinematics_url": str(tmp_path / "arm.json")}
+    MujocoArm.new(config("arm", arm), {})
+    gripper = MujocoGripper.new(config("g", {"world": "sim-world", "arm": "arm"}), {})
+    assert asyncio.run(gripper.get_properties()).percent_open_supported is True
+
+    for target in (0.25, 1.0):
+        asyncio.run(gripper.set_percent_open(target))  # blocks until the jaw settles
+        assert asyncio.run(gripper.is_moving()) is False
+        assert asyncio.run(gripper.get_percent_open()) == pytest.approx(target, abs=0.02)
+        # the same 0-100 scale as the "get" DoCommand
+        assert asyncio.run(gripper.do_command({"get": True}))["position"] == pytest.approx(
+            100.0 * target, abs=2.0
+        )
+    for bad in (-0.1, 1.1, float("nan")):
+        with pytest.raises(Exception) as error:
+            asyncio.run(gripper.set_percent_open(bad))
+        assert error.value.grpc_code == Status.INVALID_ARGUMENT
+
+    # a paused sim never steps: the jaw looks still, but that is a timeout, not settled
+    monkeypatch.setattr(gripper_model, "SETTLE_TIMEOUT_S", 0.3)
+    running_sim.pause()
+    with pytest.raises(Exception) as error:
+        asyncio.run(gripper.set_percent_open(0.0))
+    assert error.value.grpc_code == Status.DEADLINE_EXCEEDED
+    running_sim.play()
+
+    async def replace_and_stop():
+        first = asyncio.ensure_future(gripper.set_percent_open(0.0))
+        await asyncio.sleep(0.05)
+        assert await gripper.is_moving()
+        second = asyncio.ensure_future(gripper.set_percent_open(0.5))
+        await asyncio.wait_for(first, 0.1)  # replaced: returns at once, no error
+        assert not second.done()
+        assert await gripper.is_moving()
+        await second
+        assert await gripper.is_moving() is False
+        assert await gripper.get_percent_open() == pytest.approx(0.5, abs=0.02)
+
+        third = asyncio.ensure_future(gripper.set_percent_open(1.0))
+        await asyncio.sleep(0.05)
+        await gripper.stop()
+        await asyncio.wait_for(third, 0.1)
+        assert await gripper.is_moving() is False
+
+        # Open, Grab and the "set" DoCommand also replace a move in flight
+        for other, target in ((gripper.open, 0.0), (gripper.grab, 1.0), (lambda: gripper.do_command({"set": 50.0}), 0.0)):
+            move = asyncio.ensure_future(gripper.set_percent_open(target))
+            await asyncio.sleep(0.05)
+            await other()
+            await asyncio.wait_for(move, 0.1)
+
+        # closing the gripper cancels its move too
+        move = asyncio.ensure_future(gripper.set_percent_open(0.0))
+        await asyncio.sleep(0.05)
+        await gripper.close()
+        await asyncio.wait_for(move, 0.1)
+
+    asyncio.run(replace_and_stop())
+
+
+def test_get_and_set_commands_warn_once_that_they_are_deprecated(running_sim, caplog):
+    import asyncio
+
+    from mujoco_module.models.arm import MujocoArm
+    from mujoco_module.models.world import MujocoWorld
+
+    def config(name, attrs):
+        return ComponentConfig(name=name, attributes=dict_to_struct(attrs))
+
+    MujocoWorld.new(config("sim-world", {"real_time": False}), {})
+    MujocoArm.new(config("arm", {"world": "sim-world", "asset": "lite6"}), {})
+    gripper = MujocoGripper.new(config("g", {"world": "sim-world", "arm": "arm"}), {})
+    for _ in range(2):
+        assert asyncio.run(gripper.do_command({"set": 100.0})) == {"position": 100.0}
+        assert "position" in asyncio.run(gripper.do_command({"get": True}))
+    warnings = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
+    assert len(warnings) == 2
+    assert "'set'" in warnings[0] and "'get'" in warnings[1]
+    assert all("SetPercentOpen / GetPercentOpen" in w for w in warnings)
+
+
+def test_force_and_suction_grippers_do_not_support_percent_open(sim, cell, position_arm, suction_file):
+    import asyncio
+
+    from grpclib import Status
+
+    _, force = cell
+    position_arm(BARE_ARM_MJCF)
+    for handle in (force, GripperHandle(sim, "cup", "arm", {"mjcf": suction_file})):
+        gripper = MujocoGripper("g")
+        gripper._handle = handle
+        assert asyncio.run(gripper.get_properties()).percent_open_supported is False
+        for call in (gripper.set_percent_open(0.5), gripper.get_percent_open()):
+            with pytest.raises(Exception) as error:
+                asyncio.run(call)
+            assert error.value.grpc_code == Status.UNIMPLEMENTED

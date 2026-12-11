@@ -33,6 +33,7 @@ step, or poll as scripted_pick.py (in viam-modules/viam-isaac-sim) does.
 """
 
 import asyncio
+import time
 from collections.abc import Mapping, Sequence
 from typing import ClassVar, Optional, Tuple
 
@@ -51,6 +52,9 @@ from .. import FAMILY, NAMESPACE, robots
 from ..handles import DEFAULT_GRIP_FORCE_N, GripperHandle
 from ..sim import GRIPPER_ASSETS, SimManager
 from .utils import apply_frame_to_attrs, finite_number, get_attrs, positive_number, validate_sim_component
+
+SETTLE_POLL_S = 0.02
+SETTLE_TIMEOUT_S = 10.0
 
 
 def _mount(name: str, attrs: dict) -> str:
@@ -73,6 +77,8 @@ class MujocoGripper(Gripper, EasyResource):
         self._handle: Optional[GripperHandle] = None
         self._sensorless = False
         self._closed = False
+        self._move: Optional[asyncio.Future] = None  # the set_percent_open in flight
+        self._warned: set[str] = set()  # deprecated DoCommand keys already warned about
 
     @classmethod
     def new(
@@ -126,6 +132,7 @@ class MujocoGripper(Gripper, EasyResource):
         self._handle = GripperHandle(SimManager.get(), self.name, _mount(self.name, attrs), attrs)
 
     async def close(self) -> None:
+        self._cancel_move()
         if self._handle is not None:
             await asyncio.to_thread(self._handle.close)
             self._handle = None
@@ -135,8 +142,13 @@ class MujocoGripper(Gripper, EasyResource):
             raise RuntimeError(f"gripper {self.name} is not attached to the sim")
         return self._handle
 
+    def _cancel_move(self) -> None:
+        if self._move is not None:
+            self._move.cancel()  # a newer command replaces the set_percent_open in flight
+
     async def _latch(self, closed: bool) -> None:
         handle = self._h()
+        self._cancel_move()
         await asyncio.to_thread(handle.close_jaws if closed else handle.open_jaws)
         self._closed = closed
 
@@ -148,12 +160,15 @@ class MujocoGripper(Gripper, EasyResource):
         return True
 
     async def stop(self, **kwargs) -> None:
+        self._cancel_move()
         handle = self._h()
         await asyncio.to_thread(handle.stop)
         if not handle.suction:  # suction keeps its vacuum on Stop
             self._closed = False
 
     async def is_moving(self) -> bool:
+        if self._move is not None and not self._move.done():
+            return True
         return await asyncio.to_thread(self._h().is_moving)
 
     async def is_holding_something(self, **kwargs) -> Gripper.HoldingStatus:
@@ -207,6 +222,57 @@ class MujocoGripper(Gripper, EasyResource):
         pct = 100.0 * (handle.closed_q - handle.jaw()) / span if span else 100.0
         return {"position": float(min(100.0, max(0.0, pct))), "input": 1.0 if self._closed else 0.0}
 
+    async def set_percent_open(self, percent_open: float, **kwargs) -> None:
+        """Drives the jaw to the opening and waits for it to settle; unlike Open and Grab, it blocks."""
+        if not self._h()._position:
+            return await super().set_percent_open(percent_open, **kwargs)
+        if not 0.0 <= float(percent_open) <= 1.0:
+            raise ViamGRPCError(
+                f"gripper {self.name}: percent_open must be in [0, 1], got {percent_open}",
+                Status.INVALID_ARGUMENT,
+            )
+        self._cancel_move()
+        self._move = move = asyncio.ensure_future(self._drive(100.0 * percent_open))
+        try:
+            await move
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if not move.cancelled() or (current is not None and current.cancelling()):
+                raise  # this call itself was cancelled, not replaced or stopped
+        finally:
+            if self._move is move:
+                self._move = None
+
+    async def _drive(self, percent: float) -> None:
+        """Sets the opening, then waits until the jaw stops: no joint velocity and no
+        change across a poll in which sim time moved (it reached the target, or something
+        blocks it). A sim that doesn't step (paused) times out rather than looking settled."""
+        handle = self._h()
+        self._closed = await asyncio.to_thread(handle.set_opening, percent)
+        tolerance = 1e-3 * abs(handle.closed_q - handle.open_q)
+        last, then = await asyncio.to_thread(handle.jaw_and_time)
+        deadline = time.monotonic() + SETTLE_TIMEOUT_S
+        while True:
+            await asyncio.sleep(SETTLE_POLL_S)
+            jaw, now = await asyncio.to_thread(handle.jaw_and_time)
+            if now > then and abs(jaw - last) <= tolerance and not await asyncio.to_thread(handle.is_moving):
+                return
+            if time.monotonic() > deadline:
+                raise ViamGRPCError(
+                    f"gripper {self.name} did not settle within {SETTLE_TIMEOUT_S}s",
+                    Status.DEADLINE_EXCEEDED,
+                )
+            last, then = jaw, now
+
+    async def get_percent_open(self, **kwargs) -> float:
+        if not self._h()._position:
+            return await super().get_percent_open(**kwargs)
+        return (await asyncio.to_thread(self._position))["position"] / 100.0
+
+    async def get_properties(self, **kwargs) -> Gripper.Properties:
+        # force and suction grippers only latch open or closed
+        return Gripper.Properties(percent_open_supported=self._h()._position)
+
     async def do_command(
         self,
         command: Mapping[str, ValueTypes],
@@ -221,8 +287,16 @@ class MujocoGripper(Gripper, EasyResource):
         # devrel:so101:gripper's shorthand, which viam-labs:vla's do_command gripper speaks:
         # {"get": true} -> {"position": 0-100}, {"set": 0-100} (100 = open). A sim write never
         # blocks, so "wait" is accepted and ignored.
+        for key in ("set", "get"):
+            if key in command and key not in self._warned:
+                self._warned.add(key)
+                self.logger.warning(
+                    "%s: the %r DoCommand is deprecated; use SetPercentOpen / GetPercentOpen",
+                    self.name, key,
+                )
         if "set" in command:
             percent = min(max(float(command["set"]), 0.0), 100.0)  # type: ignore[arg-type]
+            self._cancel_move()
             self._closed = await asyncio.to_thread(self._h().set_opening, percent)
             return {"position": percent}
         if command.get("get"):
