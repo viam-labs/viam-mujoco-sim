@@ -32,9 +32,9 @@ async def episode(robot, controller, seed: int) -> dict:
     await h.place_bar(world, seed)
     for side in ("left", "right"):
         await Gripper.from_robot(robot, f"{side}-gripper").open()
-    await controller.do_command({"command": "start", "task": h.TASK})
     t0, error, success = time.monotonic(), "", False
     try:
+        await controller.do_command({"command": "start", "task": h.TASK})
         while time.monotonic() - t0 < h.TIME_LIMIT_S:
             await asyncio.sleep(1.0)
             status = await controller.do_command({"command": "status"})
@@ -44,11 +44,17 @@ async def episode(robot, controller, seed: int) -> dict:
             if await h.score(world, right):
                 success = True
                 break
+    except Exception as e:  # a failed start or poll is this seed's error; the next seed still runs
+        error = f"{type(e).__name__}: {e}"
     finally:
-        await controller.do_command({"command": "stop"})
+        seconds = round(time.monotonic() - t0, 1)
+        try:
+            await controller.do_command({"command": "stop"})
+        except Exception as e:
+            error = error or f"stop failed: {e}"
     await asyncio.sleep(1.0)
     success = success or await h.score(world, right)
-    return {"seed": seed, "success": success, "seconds": round(time.monotonic() - t0, 1), "error": error}
+    return {"seed": seed, "success": success, "seconds": seconds, "error": error}
 
 
 def ceiling(seeds: range) -> str:

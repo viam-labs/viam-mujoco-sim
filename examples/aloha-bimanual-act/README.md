@@ -39,13 +39,28 @@ repo root.
 
 ## Training
 
-Both jobs use the same dataset and the `viam-lerobot-training` script, with
-`policy=act,image_size=224,steps=20000`, `cameras="'scene-cam left-wrist-cam right-wrist-cam'"`,
-`arms="'left-arm right-arm'"`, `grippers="'left-gripper right-gripper'"`, `gripper_open=100,gripper_closed=0`
-(the mujoco-sim gripper reads 100 open, 0 closed; the controller's `open_value` and `closed_value` must match):
+Both jobs use the same dataset. The mujoco-sim gripper reads 100 open, 0 closed, so the controller's `open_value`
+and `closed_value` must match `gripper_open` and `gripper_closed`.
 
-- `aloha-handover-joints`: add `action_space=joints` (14 dims)
-- `aloha-handover-ee`: add `action_space=ee` (20 dims)
+The script needs a `lerobot-training` version with `--arms` (0.3.0 or later).
+
+`aloha-handover-joints` (14 dims):
+
+```sh
+viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-id> \
+  --model-name=aloha-handover-joints --model-version=1 --script-name=viam-labs:lerobot-training \
+  --version=<version> --container-id=<container-id> \
+  --args=arms="'left-arm right-arm'",grippers="'left-gripper right-gripper'",gripper_open=100,gripper_closed=0,cameras="'scene-cam left-wrist-cam right-wrist-cam'",image_size=224,policy=act,steps=20000,action_space=joints
+```
+
+`aloha-handover-ee` (20 dims):
+
+```sh
+viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-id> \
+  --model-name=aloha-handover-ee --model-version=1 --script-name=viam-labs:lerobot-training \
+  --version=<version> --container-id=<container-id> \
+  --args=arms="'left-arm right-arm'",grippers="'left-gripper right-gripper'",gripper_open=100,gripper_closed=0,cameras="'scene-cam left-wrist-cam right-wrist-cam'",image_size=224,policy=act,steps=20000,action_space=ee
+```
 
 ## Controller configs
 
