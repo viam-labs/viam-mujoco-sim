@@ -13,3 +13,6 @@ docs/*
 !docs/bring-your-own-robot.md
 # MuJoCo writes warnings here, in the working directory
 MUJOCO_LOG.TXT
+
+# render-compare writes its images and report here
+examples/render-compare/out/

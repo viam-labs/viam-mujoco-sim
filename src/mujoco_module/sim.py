@@ -30,7 +30,7 @@ import numpy as np
 from viam.logging import getLogger
 from viam.proto.common import Geometry
 
-from . import lighting, robots
+from . import filament, lighting, robots
 from .meshes import (
     UNTINTED_RGBA,
     MeshSource,
@@ -251,6 +251,7 @@ class PropSpec:
         )
 
 
+RENDERERS = ("classic", "filament")
 MAX_SHADOW_SIZE = 16384  # 32768 makes mujoco.Renderer fail (incomplete shadow framebuffer)
 MAX_ANTIALIAS = 16
 DEFAULT_LIGHT_HEIGHT_M = 3.0
@@ -332,6 +333,7 @@ class LightingConfig:
     shadow_size: int = 4096
     reflections: bool = True
     antialias: int = 4
+    renderer: str = "classic"  # "filament": Filament renders camera colour (experimental)
 
     @classmethod
     def parse(cls, raw: Any) -> "LightingConfig":
@@ -356,6 +358,9 @@ class LightingConfig:
         headlight = _finite(raw.get("headlight", 1.0), "lighting.headlight")
         if headlight < 0.0:
             raise ValueError("lighting.headlight must be non-negative")
+        renderer = raw.get("renderer", "classic")
+        if renderer not in RENDERERS:
+            raise ValueError(f"lighting.renderer must be one of {', '.join(RENDERERS)}, not {renderer!r}")
         return cls(
             lights=lights,
             keep_default_light=_strict_bool(raw.get("keep_default_light", False), "lighting.keep_default_light"),
@@ -365,6 +370,7 @@ class LightingConfig:
             shadow_size=_int_in(raw.get("shadow_size", 4096), 1, MAX_SHADOW_SIZE, "lighting.shadow_size"),
             reflections=_strict_bool(raw.get("reflections", True), "lighting.reflections"),
             antialias=_int_in(raw.get("antialias", 4), 0, MAX_ANTIALIAS, "lighting.antialias"),
+            renderer=renderer,
         )
 
 
@@ -572,6 +578,8 @@ class SimManager:
         self._rtf_samples: deque[tuple[float, float]] = deque()
         self._renderers: dict[tuple[int, int], mujoco.Renderer] = {}
         self._renderers_model: mujoco.MjModel | None = None  # the model they draw
+        self._filament: filament.FilamentRenderer | None = None  # draws _renderers_model's colour when lighting.renderer is filament
+        self._filament_off: str | None = None  # why Filament can't run in this process, once found
         # the render thread (main_loop): renderers live there, so frames never hold up the steps
         self._render_pool: ThreadPoolExecutor | None = None
         self._warned: set[str] = set()
@@ -613,6 +621,8 @@ class SimManager:
             while not self._stop.is_set():
                 self._drain_tasks()
                 stepped = self.tick()
+                if self.cfg is not None and self.cfg.lighting.renderer == "filament":
+                    filament.service_main_thread()  # macOS: Filament's frames finish on the main thread's run loop
                 if not stepped or (self.cfg is not None and self.cfg.real_time):
                     time.sleep(0.001)
         finally:
@@ -840,6 +850,7 @@ class SimManager:
         def warm() -> None:
             for size in sizes:
                 self._renderer(model, lights, *size).render()
+            self._filament_renderer(model, lights)
 
         if self._render_pool is None:
             warm()
@@ -1196,6 +1207,24 @@ class SimManager:
             self._renderers[(width, height)] = renderer
         return renderer
 
+    def _filament_renderer(self, model: mujoco.MjModel, lights: Any) -> filament.FilamentRenderer | None:
+        """Filament for model, on the rendering thread; None renders classic: the
+        world doesn't ask for Filament, or it can't run here (warned once)."""
+        if lights.renderer != "filament" or self._filament_off is not None:
+            return None
+        if self._filament is None or self._filament.model is not model:
+            reason = filament.unavailable_reason()
+            if reason is None:
+                try:
+                    self._filament = filament.FilamentRenderer(model, msaa=lights.antialias, shadow_map_size=lights.shadow_size)
+                except Exception as error:  # any failure here means classic, not a dead camera
+                    reason = f"{type(error).__name__}: {error}"
+            if reason is not None:
+                self._filament_off = reason
+                LOGGER.warning("lighting.renderer filament can't run here, rendering classic: %s", reason)
+                return None
+        return self._filament
+
     def _draw(
         self,
         model: mujoco.MjModel,
@@ -1212,9 +1241,16 @@ class SimManager:
             model.vis.map.znear = near_m / model.stat.extent
         try:
             renderer = self._renderer(model, lights, width, height)
+            colour = self._filament_renderer(model, lights)
             with GEOM_GROUP_LOCK:
                 renderer.update_scene(data, camera=camera)
-            rgb = renderer.render().copy()
+                if colour is not None:
+                    # classic renders mono from the average of its two eye cameras; Filament gets the same.
+                    # ponytail: holds the lock through the GPU frame (a few ms), so a ray cast waits that long
+                    mono = mujoco.mjv_averageCamera(renderer.scene.camera[0], renderer.scene.camera[1])
+                    rgb = colour.render(data, mono, (width, height), lights.shadows, lights.reflections)
+            if colour is None:
+                rgb = renderer.render().copy()
             if depth_size is None:
                 return rgb, None
             renderer = self._renderer(model, lights, *depth_size)
@@ -1272,3 +1308,6 @@ class SimManager:
         for renderer in self._renderers.values():
             renderer.close()
         self._renderers.clear()
+        if self._filament is not None:
+            self._filament.close()
+            self._filament = None

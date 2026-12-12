@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+
 import mujoco
 from conftest import BLOCK
 import numpy as np
@@ -211,3 +215,82 @@ def test_render_flags(sim):
     for renderer in sim._renderers.values():
         assert renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] == 0
         assert renderer.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] == 0
+
+
+# ---- renderer -------------------------------------------------------------
+
+
+def test_renderer_parses():
+    assert LightingConfig().renderer == "classic"
+    assert LightingConfig.parse({"renderer": "filament"}).renderer == "filament"
+    with pytest.raises(ValueError, match="lighting.renderer must be one of classic, filament, not 'vulkan'"):
+        LightingConfig.parse({"renderer": "vulkan"})
+
+
+def test_filament_unavailable_falls_back_to_classic_and_warns_once(sim, monkeypatch):
+    warned = []
+    monkeypatch.setattr(sim_module.LOGGER, "warning", lambda *args: warned.append(args))
+    monkeypatch.setattr(sim_module.filament, "unavailable_reason", lambda: "no GPU here")
+    camera = CameraHandle(sim, "cam", {"position": [0.3, -0.3, 0.3], "target": [0.3, 0, 0], "width": 64, "height": 48})
+    classic = camera.get_rgb()
+    configure(sim, {"renderer": "filament"})
+    assert np.array_equal(camera.get_rgb(), classic)
+    configure(sim, {"renderer": "filament", "shadows": True})  # a rebuild: no second warning
+    camera.get_rgb()
+    assert [a for a in warned if "lighting.renderer" in a[0]] == [
+        ("lighting.renderer filament can't run here, rendering classic: %s", "no GPU here")
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Filament runs in CI only on macOS")
+def test_filament_renders_colour_and_classic_depth(sim):
+    camera = CameraHandle(sim, "cam", {"position": [0.3, -0.3, 0.3], "target": [0.3, 0, 0], "width": 64, "height": 48})
+    classic_rgb, classic_depth = camera.get_rgbd()
+    configure(sim, {"renderer": "filament"})
+    rgb, depth = camera.get_rgbd()
+    assert sim._filament is not None
+    assert rgb.shape == classic_rgb.shape and rgb.std() > 1 and not np.array_equal(rgb, classic_rgb)
+    assert np.array_equal(depth, classic_depth)
+    sim._close_renderers()
+    assert sim._filament is None
+
+
+_RENDER_THREAD_SCRIPT = """
+import os, sys, threading, traceback
+from mujoco_module.handles import CameraHandle
+from mujoco_module.sim import SimManager, WorldConfig
+
+manager = SimManager()
+out = {}
+
+def client():
+    try:
+        manager.configure_world(WorldConfig.from_attrs({"props": [%r], "lighting": {"renderer": "filament"}}))
+        camera = CameraHandle(manager, "cam", {"position": [0.3, -0.3, 0.3], "target": [0.3, 0, 0], "width": 64, "height": 48})
+        out["rgb"] = camera.get_rgb()
+        out["filament"] = manager._filament is not None  # teardown closes it
+    except BaseException:
+        traceback.print_exc()
+        os._exit(1)  # a stuck render worker would hang main_loop's teardown
+    manager.request_stop()
+
+threading.Thread(target=client, daemon=True).start()
+manager.main_loop()
+print("OK", out["rgb"].shape, out["rgb"].std(), out["filament"], flush=True)
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the run-loop deadlock is macOS-only")
+def test_filament_frame_on_render_thread_finishes_while_main_loop_runs():
+    """Production threading, in a child process so a regression fails instead
+    of hanging: main_loop on the main thread, a client thread that configures
+    and renders (on the render pool)."""
+    result = subprocess.run(
+        [sys.executable, "-c", _RENDER_THREAD_SCRIPT % (BLOCK,)], timeout=90, capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}, check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    line = next(l for l in result.stdout.splitlines() if l.startswith("OK "))
+    assert line.startswith("OK (48, 64, 3) ") and line.endswith(" True")
+    assert float(line.split()[-2]) > 1
