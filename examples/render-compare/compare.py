@@ -34,7 +34,7 @@ from viam.utils import dict_to_struct
 
 from mujoco_module import models
 from mujoco_module import lighting
-from mujoco_module.sim import SimManager
+from mujoco_module.sim import GEOM_GROUP_LOCK, SimManager
 
 DEFAULT_CELLS = [
     ROOT / "examples/vision-pick/vision-pick.json",
@@ -42,7 +42,7 @@ DEFAULT_CELLS = [
 ]
 CAMERA_MODEL = "viam-labs:mujoco-sim:camera"
 EXTRA_SIZE = (640, 480)
-WARMUP = 5
+WARMUP = 20
 SETTLE_S = 1.0
 JPEG_QUALITY = 90  # as the camera model encodes
 # ponytail: picked by eye on a toy scene; tune here and the report records them
@@ -86,12 +86,12 @@ def build_cell(sim: SimManager, path: Path) -> dict[str, dict]:
 
 
 def snapshot(sim: SimManager):
-    def copy():
+    def take():
         sim.require_world()
         data = mujoco.MjData(sim.model)
         mujoco.mj_copyData(data, sim.model, sim.data)
         return sim.model, data, sim.cfg.lighting
-    return sim.run(copy)
+    return sim.run(take)
 
 
 class Classic:
@@ -100,8 +100,7 @@ class Classic:
     def __init__(self, model, lights):
         self.model, self.lights, self._renderers = model, lights, {}
 
-    def render(self, data, camera: str, size: tuple[int, int], near_m: float | None):
-        """RGB and the camera it rendered from (an MjvGLCamera)."""
+    def render(self, data, camera: str, size: tuple[int, int], near_m: float | None) -> np.ndarray:
         renderer = self._renderers.get(size)
         if renderer is None:
             renderer = mujoco.Renderer(self.model, height=size[1], width=size[0])
@@ -111,10 +110,19 @@ class Classic:
         if near_m is not None:
             self.model.vis.map.znear = near_m / self.model.stat.extent
         try:
-            renderer.update_scene(data, camera=camera)
-            return renderer.render().copy(), copy.deepcopy(renderer.scene.camera[0])
+            with GEOM_GROUP_LOCK:
+                renderer.update_scene(data, camera=camera)
+            return renderer.render().copy()
         finally:
             self.model.vis.map.znear = default_near
+
+    def camera(self, size: tuple[int, int]):
+        """The MjvGLCamera of the last render at this size, as an independent copy."""
+        return copy.deepcopy(self._renderers[size].scene.camera[0])
+
+    def close(self):
+        for renderer in self._renderers.values():
+            renderer.close()
 
 
 class Filament:
@@ -144,7 +152,8 @@ class Filament:
         if buffer is None:
             buffer = self._buffers[size] = np.zeros((size[1], size[0], 3), np.uint8)
             self._renderer.target(name, buffer)
-        self._scene.update(data)
+        with GEOM_GROUP_LOCK:
+            self._scene.update(data)
         self._renderer.render([self._view(scene="s", target=name, camera=glcam)])
         return buffer.copy()
 
@@ -191,12 +200,13 @@ def run_cell(sim: SimManager, path: Path, out: Path, frames: int, sizes=None) ->
     for cam, attrs in cams.items():
         near = attrs.get("near_m")
         for size in sizes or dict.fromkeys([(int(attrs.get("width", 640)), int(attrs.get("height", 480))), EXTRA_SIZE]):
-            rgb, glcam = classic.render(data, cam, size, near)
-            shot = shots[(cam, size)] = {"images": {"classic": rgb}, "glcam": glcam}
+            rgb = classic.render(data, cam, size, near)
+            shot = shots[(cam, size)] = {"images": {"classic": rgb}, "glcam": classic.camera(size)}
             rows.append({"cell": path.stem, "camera": cam, "size": size, "variant": "classic",
                          "ms": mean_ms(lambda cam=cam, size=size, near=near: classic.render(data, cam, size, near), frames),
-                         "ms_jpeg": mean_ms(lambda cam=cam, size=size, near=near: jpeg(classic.render(data, cam, size, near)[0]), frames)})
+                         "ms_jpeg": mean_ms(lambda cam=cam, size=size, near=near: jpeg(classic.render(data, cam, size, near)), frames)})
             strip(shot["images"], size).save(cell_out / f"{cam}-{size[0]}x{size[1]}.png")  # kept if Filament crashes
+    classic.close()
     for variant in VARIANTS[1:]:
         try:
             renderer = Filament(model, quality=variant == "filament-quality")
@@ -208,12 +218,14 @@ def run_cell(sim: SimManager, path: Path, out: Path, frames: int, sizes=None) ->
             row = {"cell": path.stem, "camera": cam, "size": size, "variant": variant}
             try:
                 glcam = shot["glcam"]
-                shot["images"][variant] = renderer.render(data, glcam, size)
+                image = renderer.render(data, glcam, size)
                 row["ms"] = mean_ms(lambda r=renderer, g=glcam, size=size: r.render(data, g, size), frames)
                 row["ms_jpeg"] = mean_ms(lambda r=renderer, g=glcam, size=size: jpeg(r.render(data, g, size)), frames)
+                shot["images"][variant] = image
             except Exception:
                 row["error"] = traceback.format_exc(limit=1).strip().splitlines()[-1]
             rows.append(row)
+        del renderer  # one mjrf.Context alive at a time
     for (cam, size), shot in shots.items():
         strip(shot["images"], size).save(cell_out / f"{cam}-{size[0]}x{size[1]}.png")
     return rows
