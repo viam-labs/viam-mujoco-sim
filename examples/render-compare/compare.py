@@ -9,7 +9,6 @@ native crash in Filament then costs one cell, not the run."""
 from __future__ import annotations
 
 import argparse
-import copy
 import inspect
 import io
 import json
@@ -117,8 +116,10 @@ class Classic:
             self.model.vis.map.znear = default_near
 
     def camera(self, size: tuple[int, int]):
-        """The MjvGLCamera of the last render at this size, as an independent copy."""
-        return copy.deepcopy(self._renderers[size].scene.camera[0])
+        """The MjvGLCamera of the last render at this size: classic renders mono
+        from the average of the two eye cameras, so Filament gets the same."""
+        scene = self._renderers[size].scene
+        return mujoco.mjv_averageCamera(scene.camera[0], scene.camera[1])
 
     def close(self):
         for renderer in self._renderers.values():
