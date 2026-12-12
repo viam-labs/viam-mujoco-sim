@@ -621,6 +621,8 @@ class SimManager:
             while not self._stop.is_set():
                 self._drain_tasks()
                 stepped = self.tick()
+                if self.cfg is not None and self.cfg.lighting.renderer == "filament":
+                    filament.service_main_thread()  # macOS: Filament's frames finish on the main thread's run loop
                 if not stepped or (self.cfg is not None and self.cfg.real_time):
                     time.sleep(0.001)
         finally:

@@ -1,4 +1,5 @@
 import sys
+import threading
 
 import mujoco
 from conftest import BLOCK
@@ -8,7 +9,7 @@ from test_scenes import CELL, attach
 
 from mujoco_module import sim as sim_module
 from mujoco_module.handles import CameraHandle
-from mujoco_module.sim import Contribution, LightingConfig, WorldConfig
+from mujoco_module.sim import Contribution, LightingConfig, SimManager, WorldConfig
 
 SKY = """
 <mujoco>
@@ -251,3 +252,30 @@ def test_filament_renders_colour_and_classic_depth(sim):
     assert np.array_equal(depth, classic_depth)
     sim._close_renderers()
     assert sim._filament is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the run-loop deadlock is macOS-only")
+def test_filament_frame_on_render_thread_finishes_while_main_loop_runs():
+    """Production threading: main_loop on the main thread, a client thread
+    configures and renders (on the render pool)."""
+    manager = SimManager()
+    out: dict = {}
+
+    def client() -> None:
+        try:
+            manager.configure_world(WorldConfig.from_attrs({"props": [BLOCK], "lighting": {"renderer": "filament"}}))
+            camera = CameraHandle(manager, "cam", {"position": [0.3, -0.3, 0.3], "target": [0.3, 0, 0], "width": 64, "height": 48})
+            out["rgb"] = camera.get_rgb()
+            out["filament"] = manager._filament is not None  # teardown closes it
+        except BaseException as e:
+            out["error"] = e
+        finally:
+            manager.request_stop()
+
+    thread = threading.Thread(target=client, daemon=True)
+    thread.start()
+    manager.main_loop()
+    thread.join(5)
+    assert "error" not in out, out.get("error")
+    assert out["filament"]
+    assert out["rgb"].shape == (48, 64, 3) and out["rgb"].std() > 1

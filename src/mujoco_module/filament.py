@@ -8,11 +8,15 @@ short-lived subprocess."""
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
 import functools
 import os
 import re
 import subprocess
 import sys
+import threading
+from typing import Any
 
 import mujoco
 import numpy as np
@@ -28,6 +32,28 @@ c.pos, c.forward, c.up = [0, -1, 0], [0, 1, 0], [0, 0, 1]
 c.frustum_near, c.frustum_far, c.frustum_top, c.frustum_bottom = 0.01, 10, 0.01, -0.01
 assert filament.FilamentRenderer(m).render(d, c, (8, 8)).shape == (8, 8, 3)
 """
+
+
+@functools.cache
+def _run_loop() -> tuple[Any, Any]:
+    """CoreFoundation's CFRunLoopRunInMode and its default mode."""
+    cf = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+    run = cf.CFRunLoopRunInMode
+    run.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
+    run.restype = ctypes.c_int32
+    return run, ctypes.c_void_p.in_dll(cf, "kCFRunLoopDefaultMode")
+
+
+def service_main_thread() -> None:
+    """On macOS Filament finishes a frame through the main thread's run loop,
+    so a frame rendered on another thread waits until the main thread gives
+    the run loop a turn. The sim's main loop (the main thread in the module)
+    calls this every tick while the world renders with Filament. A no-op off
+    macOS and off the main thread."""
+    if sys.platform != "darwin" or threading.current_thread() is not threading.main_thread():
+        return
+    run, mode = _run_loop()
+    run(mode, 0.0, True)
 
 
 @functools.cache
