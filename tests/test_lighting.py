@@ -1,5 +1,6 @@
+import os
+import subprocess
 import sys
-import threading
 
 import mujoco
 from conftest import BLOCK
@@ -9,7 +10,7 @@ from test_scenes import CELL, attach
 
 from mujoco_module import sim as sim_module
 from mujoco_module.handles import CameraHandle
-from mujoco_module.sim import Contribution, LightingConfig, SimManager, WorldConfig
+from mujoco_module.sim import Contribution, LightingConfig, WorldConfig
 
 SKY = """
 <mujoco>
@@ -254,28 +255,42 @@ def test_filament_renders_colour_and_classic_depth(sim):
     assert sim._filament is None
 
 
+_RENDER_THREAD_SCRIPT = """
+import os, sys, threading, traceback
+from mujoco_module.handles import CameraHandle
+from mujoco_module.sim import SimManager, WorldConfig
+
+manager = SimManager()
+out = {}
+
+def client():
+    try:
+        manager.configure_world(WorldConfig.from_attrs({"props": [%r], "lighting": {"renderer": "filament"}}))
+        camera = CameraHandle(manager, "cam", {"position": [0.3, -0.3, 0.3], "target": [0.3, 0, 0], "width": 64, "height": 48})
+        out["rgb"] = camera.get_rgb()
+        out["filament"] = manager._filament is not None  # teardown closes it
+    except BaseException:
+        traceback.print_exc()
+        os._exit(1)  # a stuck render worker would hang main_loop's teardown
+    manager.request_stop()
+
+threading.Thread(target=client, daemon=True).start()
+manager.main_loop()
+print("OK", out["rgb"].shape, out["rgb"].std(), out["filament"], flush=True)
+os._exit(0)
+"""
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="the run-loop deadlock is macOS-only")
 def test_filament_frame_on_render_thread_finishes_while_main_loop_runs():
-    """Production threading: main_loop on the main thread, a client thread
-    configures and renders (on the render pool)."""
-    manager = SimManager()
-    out: dict = {}
-
-    def client() -> None:
-        try:
-            manager.configure_world(WorldConfig.from_attrs({"props": [BLOCK], "lighting": {"renderer": "filament"}}))
-            camera = CameraHandle(manager, "cam", {"position": [0.3, -0.3, 0.3], "target": [0.3, 0, 0], "width": 64, "height": 48})
-            out["rgb"] = camera.get_rgb()
-            out["filament"] = manager._filament is not None  # teardown closes it
-        except BaseException as e:
-            out["error"] = e
-        finally:
-            manager.request_stop()
-
-    thread = threading.Thread(target=client, daemon=True)
-    thread.start()
-    manager.main_loop()
-    thread.join(5)
-    assert "error" not in out, out.get("error")
-    assert out["filament"]
-    assert out["rgb"].shape == (48, 64, 3) and out["rgb"].std() > 1
+    """Production threading, in a child process so a regression fails instead
+    of hanging: main_loop on the main thread, a client thread that configures
+    and renders (on the render pool)."""
+    result = subprocess.run(
+        [sys.executable, "-c", _RENDER_THREAD_SCRIPT % (BLOCK,)], timeout=90, capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}, check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    line = next(l for l in result.stdout.splitlines() if l.startswith("OK "))
+    assert line.startswith("OK (48, 64, 3) ") and line.endswith(" True")
+    assert float(line.split()[-2]) > 1
