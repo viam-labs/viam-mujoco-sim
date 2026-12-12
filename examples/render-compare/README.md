@@ -4,6 +4,8 @@ Renders example cells with MuJoCo's classic renderer (what the camera model
 uses) and with Filament, MuJoCo 4.0's physically based renderer, from the same
 camera poses, and times each.
 
+To render a world's cameras with Filament, set the world's `lighting.renderer` to `"filament"` ([world docs](../../docs/models/world.md#filament)).
+
 ```sh
 uv run python examples/render-compare/compare.py            # vision-pick and aloha-handover
 uv run python examples/render-compare/compare.py examples/pick/ur5e-pick.json --frames 200
