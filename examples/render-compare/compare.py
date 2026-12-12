@@ -9,9 +9,11 @@ native crash in Filament then costs one cell, not the run."""
 from __future__ import annotations
 
 import argparse
+import copy
 import inspect
 import io
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -110,7 +112,7 @@ class Classic:
             self.model.vis.map.znear = near_m / self.model.stat.extent
         try:
             renderer.update_scene(data, camera=camera)
-            return renderer.render().copy(), renderer.scene.camera[0]
+            return renderer.render().copy(), copy.deepcopy(renderer.scene.camera[0])
         finally:
             self.model.vis.map.znear = default_near
 
@@ -221,7 +223,7 @@ def write_report(rows: list[dict], failures: dict[str, str], out: Path) -> Path:
     lines = [
         "# Render comparison",
         "",
-        f"{platform.platform()}, {platform.machine()}, MuJoCo {mujoco.__version__}",
+        f"{platform.platform()}, {platform.machine()}, MuJoCo {mujoco.__version__}, MUJOCO_GL={os.environ.get('MUJOCO_GL', 'unset')}",
         f"Filament quality settings: {QUALITY}",
         "Filament's ambient occlusion and tone mapper (mjrf.RenderOpts) can't be set from Python in MuJoCo 4.0.0.",
         "",
@@ -265,7 +267,6 @@ def main(argv: list[str] | None = None) -> None:
         rows = run_cell(start_sim(), args.cells[0], args.out, args.frames)
         print("ROWS " + json.dumps(rows))
         sys.stdout.flush()
-        import os
         os._exit(0)  # the sim and GL threads don't need an orderly shutdown
     rows, failures = [], {}
     for cell in args.cells:

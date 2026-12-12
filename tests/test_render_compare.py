@@ -34,9 +34,20 @@ def test_every_variant_renders_or_says_why(running_sim, tmp_path, monkeypatch):
             assert ("error" in r) != ("ms" in r)  # rendered, or says why not
     strips = sorted((tmp_path / "vision-pick").glob("*.png"))
     assert [p.name for p in strips] == ["scene-cam-64x48.png", "wrist-cam-64x48.png"]
+    panels = {}
     for png in strips:
-        classic = np.asarray(Image.open(png))[20:, :64]  # below the label, first panel
-        assert classic.shape == (48, 64, 3) and classic.std() > 1  # a picture, not a blank
+        arr = np.asarray(Image.open(png))
+        cam = png.name.removesuffix("-64x48.png")
+        for i, variant in enumerate(script.VARIANTS):
+            if any(r["camera"] == cam and r["variant"] == variant and "error" in r for r in rows):
+                continue
+            panel = arr[20:, i * 64 : (i + 1) * 64]  # below the label
+            assert panel.shape == (48, 64, 3) and panel.dtype == np.uint8 and panel.std() > 1, (cam, variant)
+            panels[cam, variant] = panel
+    for variant in script.VARIANTS[1:]:
+        if ("wrist-cam", variant) in panels and ("scene-cam", variant) in panels:
+            diff = np.abs(panels["wrist-cam", variant].astype(int) - panels["scene-cam", variant].astype(int))
+            assert diff.mean() > 5, f"{variant}: wrist-cam and scene-cam look identical"
 
 
 def test_the_strip_has_one_panel_per_variant():
