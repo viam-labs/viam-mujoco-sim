@@ -25,6 +25,7 @@ import handover as h
 
 HERE = Path(__file__).parent
 RPC_S = 10.0  # a hung controller call fails the seed instead of the whole run
+SETTLE_S = 0.5  # demos start recording only after the expert plans, so the scene has settled; match that
 
 
 async def episode(robot, controller, seed: int) -> dict:
@@ -35,6 +36,7 @@ async def episode(robot, controller, seed: int) -> dict:
         await h.place_bar(world, seed)
         for side in ("left", "right"):
             await Gripper.from_robot(robot, f"{side}-gripper").open()
+        await asyncio.sleep(SETTLE_S)
         t0 = time.monotonic()
         await asyncio.wait_for(controller.do_command({"command": "start", "task": h.TASK}), RPC_S)
         while time.monotonic() - t0 < h.TIME_LIMIT_S:

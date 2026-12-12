@@ -41,6 +41,8 @@ repo root.
 
 Both jobs use the same dataset. At 20000 steps (about 4.5 epochs on the 139 demos that succeeded) the policies only partly follow the
 bar and scored 11/30 and 12/30; at 100000 steps they scored 14-17/30 over two runs (joints) and 28/30 (ee).
+Those runs started the controller the moment the reset finished, while the demos only start recording once the expert has planned.
+`eval.py` now waits 0.5 s first, as the demos do: joints then scored 24/30.
 Repeat runs on the same seeds differ by a few episodes. The mujoco-sim gripper reads 100 open, 0 closed, so the controller's `open_value`
 and `closed_value` must match `gripper_open` and `gripper_closed`.
 
