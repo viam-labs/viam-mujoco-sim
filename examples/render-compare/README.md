@@ -20,6 +20,8 @@ shadows and blooms the emissive strip.
 uv run python examples/render-compare/compare.py examples/render-compare/showcase.json
 ```
 
+![The showcase: classic, Filament, Filament quality](showcase.jpg)
+
 The example cells use flat colours under one overhead light, which shows the
 least of the difference. To get more from Filament in your own scenes, give
 materials `metallic` and `roughness`, use more than one light, and leave light
