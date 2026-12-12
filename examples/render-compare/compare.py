@@ -4,7 +4,8 @@
     uv run python examples/render-compare/compare.py [cell.json ...] [--out DIR] [--frames N]
 
 Each cell runs in its own subprocess: camera names repeat across cells, and a
-native crash in Filament then costs one cell, not the run."""
+native crash in Filament then costs one cell, not the run.
+The child writes its rows to out/<cell>/rows.json: Filament's native logging shares stdout."""
 
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ from viam.utils import dict_to_struct
 
 from mujoco_module import models
 from mujoco_module import lighting
+from mujoco_module.filament import FilamentRenderer
 from mujoco_module.sim import GEOM_GROUP_LOCK, SimManager
 
 DEFAULT_CELLS = [
@@ -126,37 +128,9 @@ class Classic:
             renderer.close()
 
 
-class Filament:
-    """One mjrf scene of the model; quality adds MSAA and soft shadows."""
-
-    def __init__(self, model, quality: bool):
-        from mujoco.studio import window  # noqa: F401  registers Filament's material providers
-        from mujoco import mjrf
-        from mujoco.rendering.filament.model_scene import ModelScene
-        from mujoco.rendering.filament.renderer import Renderer, View
-
-        self._view = View
-        self._renderer = Renderer(mjrf.Context(mjrf.ContextConfig()))
-        self._scene = ModelScene(self._renderer.context, model, scene=self._renderer.scene("s"))
-        if quality:
-            self._scene.scene.set_msaa(QUALITY["msaa"])
-            for i in range(model.nlight):
-                light = self._scene.get_light(i)
-                light.set_softness(QUALITY["softness"])
-                light.set_bulb_radius(QUALITY["bulb_radius"])
-                light.set_shadow_map_size(QUALITY["shadow_map_size"])
-        self._buffers: dict[tuple[int, int], np.ndarray] = {}
-
-    def render(self, data, glcam, size: tuple[int, int]) -> np.ndarray:
-        name = f"{size[0]}x{size[1]}"
-        buffer = self._buffers.get(size)
-        if buffer is None:
-            buffer = self._buffers[size] = np.zeros((size[1], size[0], 3), np.uint8)
-            self._renderer.target(name, buffer)
-        with GEOM_GROUP_LOCK:
-            self._scene.update(data)
-        self._renderer.render([self._view(scene="s", target=name, camera=glcam)])
-        return buffer.copy()
+def filament_render(renderer: FilamentRenderer, data, glcam, size) -> np.ndarray:
+    with GEOM_GROUP_LOCK:
+        return renderer.render(data, glcam, size)
 
 
 def mean_ms(fn, frames: int) -> float:
@@ -210,7 +184,7 @@ def run_cell(sim: SimManager, path: Path, out: Path, frames: int, sizes=None) ->
     classic.close()
     for variant in VARIANTS[1:]:
         try:
-            renderer = Filament(model, quality=variant == "filament-quality")
+            renderer = FilamentRenderer(model, **(QUALITY if variant == "filament-quality" else {}))
         except Exception:
             error = traceback.format_exc(limit=1).strip().splitlines()[-1]
             rows += [{"cell": path.stem, "camera": cam, "size": size, "variant": variant, "error": error} for cam, size in shots]
@@ -219,9 +193,9 @@ def run_cell(sim: SimManager, path: Path, out: Path, frames: int, sizes=None) ->
             row = {"cell": path.stem, "camera": cam, "size": size, "variant": variant}
             try:
                 glcam = shot["glcam"]
-                image = renderer.render(data, glcam, size)
-                row["ms"] = mean_ms(lambda r=renderer, g=glcam, size=size: r.render(data, g, size), frames)
-                row["ms_jpeg"] = mean_ms(lambda r=renderer, g=glcam, size=size: jpeg(r.render(data, g, size)), frames)
+                image = filament_render(renderer, data, glcam, size)
+                row["ms"] = mean_ms(lambda r=renderer, g=glcam, size=size: filament_render(r, data, g, size), frames)
+                row["ms_jpeg"] = mean_ms(lambda r=renderer, g=glcam, size=size: jpeg(filament_render(r, data, g, size)), frames)
                 shot["images"][variant] = image
             except Exception:
                 row["error"] = traceback.format_exc(limit=1).strip().splitlines()[-1]
@@ -271,28 +245,29 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("cells", nargs="*", type=Path, default=DEFAULT_CELLS)
     parser.add_argument("--out", type=Path, default=Path(__file__).parent / "out")
     parser.add_argument("--frames", type=int, default=100)
-    parser.add_argument("--one", action="store_true", help=argparse.SUPPRESS)  # child: one cell, rows to stdout
+    parser.add_argument("--one", action="store_true", help=argparse.SUPPRESS)  # child: one cell, rows to a file
     args = parser.parse_args(argv)
     for cell in args.cells:
         if not cell.is_file():
             parser.error(f"no such cell config: {cell}")
     if args.one:
         rows = run_cell(start_sim(), args.cells[0], args.out, args.frames)
-        print("ROWS " + json.dumps(rows))
-        sys.stdout.flush()
+        (args.out / args.cells[0].stem / "rows.json").write_text(json.dumps(rows))
         os._exit(0)  # the sim and GL threads don't need an orderly shutdown
     rows, failures = [], {}
     for cell in args.cells:
         print(f"rendering {cell.stem} ...", flush=True)
+        rows_file = args.out / cell.stem / "rows.json"
+        rows_file.unlink(missing_ok=True)
         proc = subprocess.run(
             [sys.executable, __file__, str(cell), "--out", str(args.out), "--frames", str(args.frames), "--one"],
             capture_output=True, text=True, check=False,
         )
-        found = [line for line in proc.stdout.splitlines() if line.startswith("ROWS ")]
-        if found:
-            rows += json.loads(found[-1][5:])
+        if rows_file.exists():
+            rows += json.loads(rows_file.read_text())
         else:
-            failures[cell.stem] = f"exit code {proc.returncode}; " + (proc.stderr.strip().splitlines() or ["no output"])[-1]
+            lines = (proc.stderr + proc.stdout).strip().splitlines() or ["no output"]
+            failures[cell.stem] = f"exit code {proc.returncode}; " + lines[-1]
     print(f"wrote {write_report(rows, failures, args.out)}")
 
 
