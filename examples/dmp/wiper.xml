@@ -1,0 +1,53 @@
+<mujoco model="wiper">
+  <!-- A spring-loaded wiper pad for examples/dmp's wipe, attached as a viam-labs:mujoco-sim:gripper
+       mjcf at the arm's flange site (+z out of the flange). The pad slides 20 mm along +z. Its one
+       actuator is a damped position servo that acts as the spring: ctrlrange runs 10 mm past the
+       joint's upper limit, so Grab (the high end) holds the free pad preloaded against its limit, and
+       compressed 5-10 mm it pushes kp x (10 mm + compression), 30-40 N. Open (the low end) retracts it. The contact
+       face is a 5 x 3 grid of small boxes at 20 mm pitch, one per touch cell of wipe_table.xml: a
+       single flat box on a box makes only 4 contacts, at its corners. The pad's 100 mm side is along
+       the tool's x (wipe_skill turns it across the lanes, world y). The stiff limit (solreflimit, the
+       minimum at the default 2 ms step) keeps the preloaded pad within 0.3 mm of it; the default lets
+       it sit 2.4 mm past. Retracted, the face is 70 mm from the flange (wipe_skill.WIPER_TCP_MM).
+       The face sits on a sprung gimbal (two hinges, +-11 degrees), as a sanding or wiping pad does:
+       the arm holds the flange tilted about 0.6 degrees under the push, and a rigid face would lift
+       one side clean off the table (0 N on its cells against 4-6 N on the other side). -->
+  <default>
+    <default class="pad">
+      <geom type="box" size="0.009 0.009 0.003" rgba="0.15 0.35 0.75 1" friction="0.6 0.005 0.0001" mass="0.005"/>
+    </default>
+  </default>
+  <worldbody>
+    <body name="wiper">
+      <geom name="housing" type="cylinder" size="0.03 0.03" pos="0 0 0.03" rgba="0.3 0.3 0.32 1" mass="0.3"/>
+      <body name="pad" pos="0 0 0.06">
+        <joint name="pad_slide" type="slide" axis="0 0 1" range="0 0.02" limited="true" solreflimit="0.004 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-6 1e-6 1e-6"/>
+        <body name="pad_face">
+          <joint name="tilt_x" type="hinge" pos="0 0 0.01" axis="1 0 0" range="-0.2 0.2" stiffness="2" damping="0.05"/>
+          <joint name="tilt_y" type="hinge" pos="0 0 0.01" axis="0 1 0" range="-0.2 0.2" stiffness="2" damping="0.05"/>
+          <geom name="pad_plate" type="box" size="0.05 0.03 0.002" pos="0 0 0.002" rgba="0.9 0.9 0.92 1" mass="0.05"/>
+          <!-- 5 x 3 boxes, centres at x -0.04..0.04, y -0.02..0.02; face at z 0.010 -->
+          <geom name="pad_0" class="pad" pos="-0.04 -0.02 0.007"/>
+          <geom name="pad_1" class="pad" pos="-0.02 -0.02 0.007"/>
+          <geom name="pad_2" class="pad" pos="0 -0.02 0.007"/>
+          <geom name="pad_3" class="pad" pos="0.02 -0.02 0.007"/>
+          <geom name="pad_4" class="pad" pos="0.04 -0.02 0.007"/>
+          <geom name="pad_5" class="pad" pos="-0.04 0 0.007"/>
+          <geom name="pad_6" class="pad" pos="-0.02 0 0.007"/>
+          <geom name="pad_7" class="pad" pos="0 0 0.007"/>
+          <geom name="pad_8" class="pad" pos="0.02 0 0.007"/>
+          <geom name="pad_9" class="pad" pos="0.04 0 0.007"/>
+          <geom name="pad_10" class="pad" pos="-0.04 0.02 0.007"/>
+          <geom name="pad_11" class="pad" pos="-0.02 0.02 0.007"/>
+          <geom name="pad_12" class="pad" pos="0 0.02 0.007"/>
+          <geom name="pad_13" class="pad" pos="0.02 0.02 0.007"/>
+          <geom name="pad_14" class="pad" pos="0.04 0.02 0.007"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="spring" joint="pad_slide" kp="2000" dampratio="1" ctrlrange="0 0.03"/>
+  </actuator>
+</mujoco>

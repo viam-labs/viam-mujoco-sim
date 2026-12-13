@@ -1,0 +1,73 @@
+<mujoco model="cabinet">
+  <!-- A three-drawer cabinet for examples/dmp, placed three times by drawers.json.
+       Origin on the floor under the middle of the front face; +x points out of the front, so a
+       drawer opens along +x. Metres. Each drawer is a child of the carcass and slides on its
+       joint; clearance, not a contact filter, keeps drawers off the carcass and each other. Its
+       jointpos sensor reads how far it is open, served by a viam-labs:mujoco-sim:sensor. Handle heights and the 35 mm bar standoff are
+       mirrored in dmp_skill.py (HANDLE_Z_MM, HANDLE_OUT_MM). -->
+  <default>
+    <geom type="box" rgba="0.82 0.78 0.70 1" friction="1 0.005 0.0001"/>
+    <default class="drawer">
+      <joint type="slide" axis="1 0 0" range="0 0.25" limited="true" damping="20" frictionloss="2" armature="0.5"/>
+      <geom rgba="0.92 0.90 0.84 1" mass="0.6"/>
+    </default>
+    <default class="handle">
+      <geom type="capsule" size="0.0075" rgba="1 0.45 0 1" friction="1.5 0.005 0.0001" mass="0.05"/>
+    </default>
+  </default>
+  <worldbody>
+    <body name="carcass">
+      <geom name="side_l" pos="-0.225 -0.216 0.35" size="0.225 0.009 0.35"/>
+      <geom name="side_r" pos="-0.225 0.216 0.35" size="0.225 0.009 0.35"/>
+      <geom name="top" pos="-0.225 0 0.691" size="0.225 0.225 0.009"/>
+      <geom name="plinth" pos="-0.225 0 0.06" size="0.225 0.225 0.06"/>
+      <geom name="back" pos="-0.441 0 0.35" size="0.009 0.225 0.35"/>
+      <!-- Drawer fronts are 0.17 tall with 0.01 gaps: the drawers are siblings, so their contacts
+           are not filtered, and the fronts must not overlap. -->
+
+      <body name="drawer_0" pos="0 0 0.21">
+        <joint name="drawer_0" class="drawer"/>
+        <geom name="drawer_0_front" class="drawer" pos="-0.009 0 0" size="0.009 0.2 0.085"/>
+        <geom class="drawer" pos="-0.218 0 -0.079" size="0.2 0.19 0.006"/>
+        <geom class="drawer" pos="-0.218 -0.19 -0.04" size="0.2 0.006 0.045"/>
+        <geom class="drawer" pos="-0.218 0.19 -0.04" size="0.2 0.006 0.045"/>
+        <geom class="drawer" pos="-0.412 0 -0.04" size="0.006 0.19 0.045"/>
+        <geom class="handle" fromto="0 -0.07 0 0.035 -0.07 0"/>
+        <geom class="handle" fromto="0 0.07 0 0.035 0.07 0"/>
+        <geom name="drawer_0_bar" class="handle" fromto="0.035 -0.08 0 0.035 0.08 0"/>
+        <site name="drawer_0_handle" pos="0.035 0 0" size="0.005"/>
+      </body>
+
+      <body name="drawer_1" pos="0 0 0.39">
+        <joint name="drawer_1" class="drawer"/>
+        <geom name="drawer_1_front" class="drawer" pos="-0.009 0 0" size="0.009 0.2 0.085"/>
+        <geom class="drawer" pos="-0.218 0 -0.079" size="0.2 0.19 0.006"/>
+        <geom class="drawer" pos="-0.218 -0.19 -0.04" size="0.2 0.006 0.045"/>
+        <geom class="drawer" pos="-0.218 0.19 -0.04" size="0.2 0.006 0.045"/>
+        <geom class="drawer" pos="-0.412 0 -0.04" size="0.006 0.19 0.045"/>
+        <geom class="handle" fromto="0 -0.07 0 0.035 -0.07 0"/>
+        <geom class="handle" fromto="0 0.07 0 0.035 0.07 0"/>
+        <geom name="drawer_1_bar" class="handle" fromto="0.035 -0.08 0 0.035 0.08 0"/>
+        <site name="drawer_1_handle" pos="0.035 0 0" size="0.005"/>
+      </body>
+
+      <body name="drawer_2" pos="0 0 0.57">
+        <joint name="drawer_2" class="drawer"/>
+        <geom name="drawer_2_front" class="drawer" pos="-0.009 0 0" size="0.009 0.2 0.085"/>
+        <geom class="drawer" pos="-0.218 0 -0.079" size="0.2 0.19 0.006"/>
+        <geom class="drawer" pos="-0.218 -0.19 -0.04" size="0.2 0.006 0.045"/>
+        <geom class="drawer" pos="-0.218 0.19 -0.04" size="0.2 0.006 0.045"/>
+        <geom class="drawer" pos="-0.412 0 -0.04" size="0.006 0.19 0.045"/>
+        <geom class="handle" fromto="0 -0.07 0 0.035 -0.07 0"/>
+        <geom class="handle" fromto="0 0.07 0 0.035 0.07 0"/>
+        <geom name="drawer_2_bar" class="handle" fromto="0.035 -0.08 0 0.035 0.08 0"/>
+        <site name="drawer_2_handle" pos="0.035 0 0" size="0.005"/>
+      </body>
+    </body>
+  </worldbody>
+  <sensor>
+    <jointpos name="drawer_0_open" joint="drawer_0"/>
+    <jointpos name="drawer_1_open" joint="drawer_1"/>
+    <jointpos name="drawer_2_open" joint="drawer_2"/>
+  </sensor>
+</mujoco>
