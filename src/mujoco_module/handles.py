@@ -1336,6 +1336,57 @@ class BaseHandle:
 
         return self._sim.run(read)
 
+    def set_true_pose(self, x_mm: float, y_mm: float, theta_deg: float) -> None:
+        """Put the viam frame at (x_mm, y_mm) in the world, facing theta_deg (as
+        true_pose reports it), at rest. Cancels any move. Odometry is not touched:
+        it dead-reckons velocity, so it reads on from where it was, as after a
+        real robot is carried."""
+        if not all(math.isfinite(v) for v in (x_mm, y_mm, theta_deg)):
+            raise ValueError("x, y and theta must be finite")
+
+        def apply() -> None:
+            self._replace_goal("move was superseded by set_true_pose")
+            self._v = self._u = self._w = 0.0
+            model = self._sim.model
+            data, ids = self._now()
+            mujoco.mj_forward(model, data)  # site_xpos and site_xmat are current
+            now_xy = data.site_xpos[ids.site][:2].copy()
+            axes = data.site_xmat[ids.site].reshape(3, 3)
+            dtheta = math.remainder(
+                math.radians(theta_deg) - math.atan2(axes[1, 0], axes[0, 0]), 2 * math.pi
+            )
+            target = np.array([x_mm, y_mm]) / 1000.0
+            if self.drive == "wheels":
+                joint = model.joint(self._prefix + "free")
+                q = joint.qposadr[0]
+                c, s = math.cos(dtheta), math.sin(dtheta)
+                turn = np.array([[c, -s], [s, c]])
+                # turn the body about the site, then move the site onto the target
+                data.qpos[q:q + 2] = now_xy + turn @ (data.qpos[q:q + 2] - now_xy) + (target - now_xy)
+                quat = np.empty(4)
+                mujoco.mju_mulQuat(
+                    quat, np.array([math.cos(dtheta / 2), 0.0, 0.0, math.sin(dtheta / 2)]), data.qpos[q + 3:q + 7]
+                )
+                data.qpos[q + 3:q + 7] = quat
+                # every dof of the base's tree: wheels, steers and casters too
+                root = model.body_rootid[joint.bodyid[0]]
+                data.qvel[model.body_rootid[model.dof_bodyid] == root] = 0.0
+            else:
+                joints = [model.joint(self._prefix + name) for name in BASE_JOINTS]
+                data.qpos[joints[2].qposadr[0]] += dtheta
+                mujoco.mj_kinematics(model, data)  # the hinge turns about the site's xy
+                # the slides run along the spawn frame's x and y
+                delta = self._spawn[:2, :2].T @ (target - data.site_xpos[ids.site][:2])
+                data.qpos[joints[0].qposadr[0]] += delta[0]
+                data.qpos[joints[1].qposadr[0]] += delta[1]
+                for joint in joints:
+                    data.qvel[joint.dofadr[0]] = 0.0
+            mujoco.mj_forward(model, data)  # before _pose: it reads site_xmat
+            self._pose(data, ids)  # advances the yaw unwrap to the new heading
+            self._hold_yaw = None  # don't steer back to the old heading
+
+        self._sim.run(apply)
+
 
 def _jointed(body: Any) -> list[Any]:
     """The jointed bodies nearest below `body` (each with its subtree): a

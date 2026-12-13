@@ -210,7 +210,16 @@ class MujocoBase(Base, EasyResource):
     ) -> Mapping[str, ValueTypes]:
         if command.get("command") == "get_true_pose":
             return {"pose": await asyncio.to_thread(self._h().true_pose)}
-        raise ValueError(f"unknown command {command.get('command')!r}; try get_true_pose")
+        if command.get("command") == "set_true_pose":
+            try:
+                x, y, theta = (float(command[k]) for k in ("x", "y", "theta"))
+            except (KeyError, TypeError, ValueError) as e:
+                raise ValueError("set_true_pose needs numeric x, y and theta (mm, mm, degrees)") from e
+            await asyncio.to_thread(self._h().set_true_pose, x, y, theta)
+            return {"pose": await asyncio.to_thread(self._h().true_pose)}
+        raise ValueError(
+            f"unknown command {command.get('command')!r}; try get_true_pose or set_true_pose"
+        )
 
     async def get_properties(self, **kwargs) -> Base.Properties:
         handle = self._h()
