@@ -113,10 +113,11 @@ def plan(seed: int, left_home: Point, right_home: Point) -> tuple[Track, Track]:
     return left, right
 
 
-def scored(bar_mm: Point, holding: bool) -> bool:
-    """Success: the bar rests on the table within TOLERANCE_MM of the target and the right gripper let go."""
+def scored(bar_mm: Point, holding: bool, handed: bool = True) -> bool:
+    """Success: the right gripper took the bar at some point (`handed`: no left-arm-only placement), and it
+    now rests on the table within TOLERANCE_MM of the target with the right gripper let go."""
     on_table = abs(bar_mm[2] - (BAR_W_MM / 2 + TABLE_TOP_MM)) <= 5.0
-    return not holding and on_table and math.dist(bar_mm[:2], TARGET_MM) <= TOLERANCE_MM
+    return handed and not holding and on_table and math.dist(bar_mm[:2], TARGET_MM) <= TOLERANCE_MM
 
 
 async def place_bar(world, seed: int) -> None:

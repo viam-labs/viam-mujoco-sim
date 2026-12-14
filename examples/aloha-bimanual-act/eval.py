@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -31,7 +32,8 @@ SETTLE_S = 0.5  # demos start recording only after the expert plans, so the scen
 async def episode(robot, controller, seed: int) -> dict:
     world = Generic.from_robot(robot, "sim-world")
     right = Gripper.from_robot(robot, "right-gripper")
-    t0, error, success = time.monotonic(), "", False
+    t0, error, success, handed = time.monotonic(), "", False, False
+    bar, holding = None, None
     try:
         await h.place_bar(world, seed)
         for side in ("left", "right"):
@@ -45,7 +47,11 @@ async def episode(robot, controller, seed: int) -> dict:
             if status.get("state") == "error":
                 error = status.get("last_error", "")
                 break
-            if await h.score(world, right):
+            # Polled each second: the right gripper must hold the bar at some point, or a left-arm-only
+            # placement would score.
+            holding = (await asyncio.wait_for(right.is_holding_something(), RPC_S)).is_holding_something
+            handed = handed or holding
+            if h.scored(await asyncio.wait_for(h.bar_mm(world), RPC_S), holding, handed):
                 success = True
                 break
     except Exception as e:  # a failed start or poll is this seed's error; the next seed still runs
@@ -57,8 +63,15 @@ async def episode(robot, controller, seed: int) -> dict:
         except Exception as e:
             error = error or f"stop failed: {e}"
     await asyncio.sleep(1.0)
-    success = success or await h.score(world, right)
-    return {"seed": seed, "success": success, "seconds": seconds, "error": error}
+    try:  # where the bar ended up, success or not; a failed read is this seed's error, not the run's
+        bar = await asyncio.wait_for(h.bar_mm(world), RPC_S)
+        holding = (await asyncio.wait_for(right.is_holding_something(), RPC_S)).is_holding_something
+        success = success or h.scored(bar, holding, handed)
+    except Exception as e:
+        error = error or f"final check failed: {type(e).__name__}: {e}"
+    return {"seed": seed, "success": success, "seconds": seconds, "error": error, "handed": handed,
+            "bar_mm": bar and [round(v) for v in bar], "holding": holding,
+            "off_target_mm": bar and round(math.dist(bar[:2], h.TARGET_MM))}
 
 
 def ceiling(seeds: range) -> str:
@@ -91,7 +104,9 @@ async def main() -> None:
             with out.open("a") as f:
                 f.write(json.dumps(row) + "\n")
             wins += row["success"]
-            print(f"seed {seed}: {'ok' if row['success'] else 'FAIL'} {row['error']}", flush=True)
+            print(f"seed {seed}: {'ok' if row['success'] else 'FAIL'} bar {row['bar_mm']} off {row['off_target_mm']} mm"
+                  f"{' held' if row['holding'] else ''}{'' if row['handed'] else ' no-handover'} {row['error']}",
+                  flush=True)
     finally:
         await robot.close()
     bar = " (bar 15/30)" if a.seeds == h.EVAL_SEEDS else ""
