@@ -76,8 +76,6 @@ class Track:
 
     def sample(self, t: float) -> tuple[Point, float]:
         prev = self.knots[0]
-        if t <= prev[0]:
-            return prev[1], prev[2]
         for knot in self.knots:
             if knot[0] <= t:
                 prev = knot

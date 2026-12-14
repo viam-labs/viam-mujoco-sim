@@ -57,14 +57,7 @@ viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-i
   --args=arms="'left-arm right-arm'",grippers="'left-gripper right-gripper'",gripper_open=100,gripper_closed=0,cameras="'scene-cam left-wrist-cam right-wrist-cam'",image_size=224,policy=act,steps=100000,action_space=joints
 ```
 
-`aloha-handover-ee` (20 dims):
-
-```sh
-viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-id> \
-  --model-name=aloha-handover-ee --model-version=1 --script-name=viam-labs:lerobot-training \
-  --version=<version> --container-id=<container-id> \
-  --args=arms="'left-arm right-arm'",grippers="'left-gripper right-gripper'",gripper_open=100,gripper_closed=0,cameras="'scene-cam left-wrist-cam right-wrist-cam'",image_size=224,policy=act,steps=100000,action_space=ee
-```
+`aloha-handover-ee` (20 dims): the same, with `--model-name=aloha-handover-ee` and `action_space=ee`.
 
 ## Policy and controller configs
 

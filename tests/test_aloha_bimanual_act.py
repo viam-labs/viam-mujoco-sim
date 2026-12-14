@@ -54,11 +54,7 @@ def test_plan_hands_over_without_dropping(seed):
     tx, ty = h.TARGET_MM
     place = [k for k in right.knots if k[2] == 1.0][-1]
     assert place[1] == (tx + h.END_MM, ty, h.GRASP_Z_MM + 2)
-
-
-@pytest.mark.parametrize("seed", h.seeds(h.TRAIN_SEEDS))
-def test_plan_moves_both_arms_at_once(seed):
-    left, right = h.plan(seed, LEFT_HOME, RIGHT_HOME)
+    # both arms move at once
     hx, hy, hz = h.HANDOFF_MM
     left_arrives = next(k[0] for k in left.knots if k[1] == (hx - h.END_MM, hy, hz))
     right_starts = max(k[0] for k in right.knots if k[1] == RIGHT_HOME)  # its last knot at home
@@ -71,6 +67,7 @@ def test_scored():
     tx, ty = h.TARGET_MM
     rest = h.BAR_W_MM / 2 + h.TABLE_TOP_MM
     assert h.scored((tx + 10, ty - 10, rest), holding=False)
+    assert not h.scored((tx + 10, ty - 10, rest), holding=False, handed=False)  # left-arm-only placement
     assert not h.scored((tx + 10, ty, rest), holding=True)
     assert not h.scored((tx + h.TOLERANCE_MM + 1, ty, rest), holding=False)
     assert not h.scored((tx, ty, rest + 50), holding=False)  # still in the air
