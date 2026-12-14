@@ -419,6 +419,13 @@ class MujocoArm(Arm, EasyResource):
     ) -> None:
         targets = _finite_si(positions.values, self._scale, "joint positions")
         handle = self._h()
+        if (kwargs.get("extra") or {}).get("wait") is False:
+            # leader/follower teleop (devrel:so101:teleop) sends one of these per cycle and
+            # expects the call back at once: set the target and let the servos chase it. Waiting
+            # here capped the loop at the arm's settling time, and a target the arm can't reach
+            # (pressed into the table) stalled it for move_timeout_sec.
+            await asyncio.to_thread(handle.set_joint_targets, targets)
+            return
         self._moving_count += 1
         try:
             await asyncio.to_thread(handle.set_joint_targets, targets)
