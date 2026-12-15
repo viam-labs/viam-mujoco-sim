@@ -1,0 +1,34 @@
+<!-- A still life for comparing renderers (examples/render-compare/showcase.json):
+     metals, glossy and matte plastics, an emissive strip, a reflective floor
+     and three coloured spot lights. Light intensity is left unset so Filament
+     derives it from diffuse, as the classic renderer does. -->
+<mujoco model="render-showcase">
+  <visual><global offwidth="1920" offheight="1080"/><headlight active="0"/><quality shadowsize="4096"/></visual>
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient" rgb1=".08 .09 .11" rgb2="0 0 0" width="256" height="256"/>
+    <texture name="checker" type="2d" builtin="checker" rgb1=".16 .16 .17" rgb2=".11 .11 .12" width="512" height="512"/>
+    <material name="floor" texture="checker" texrepeat="8 8" roughness="0.25" metallic="0" reflectance="0.3"/>
+    <material name="steel" rgba=".75 .76 .78 1" metallic="1" roughness="0.25" specular="1" shininess="0.9" reflectance="0.2"/>
+    <material name="brushed" rgba=".62 .63 .66 1" metallic="1" roughness="0.55" specular="0.6" shininess="0.4"/>
+    <material name="copper" rgba=".95 .55 .35 1" metallic="1" roughness="0.2" specular="1" shininess="0.9"/>
+    <material name="gold" rgba="1 .78 .34 1" metallic="1" roughness="0.15" specular="1" shininess="0.95"/>
+    <material name="red_plastic" rgba=".8 .05 .05 1" metallic="0" roughness="0.15" specular="0.8" shininess="0.8"/>
+    <material name="rubber" rgba=".05 .05 .05 1" metallic="0" roughness="0.95" specular="0.05" shininess="0.05"/>
+    <material name="cardboard" rgba=".62 .47 .3 1" metallic="0" roughness="0.9" specular="0.05" shininess="0.05"/>
+    <material name="glow" rgba=".2 .9 1 1" emission="4"/>
+  </asset>
+  <worldbody>
+    <light name="key" pos="1.2 -1 2.2" dir="-.5 .4 -1" type="spot" cutoff="45" diffuse="1 .92 .8" castshadow="true" bulbradius="0.15"/>
+    <light name="rim" pos="-1.2 1.2 1.2" dir="1 -1 -.6" type="spot" cutoff="40" diffuse=".35 .5 1" castshadow="true"/>
+    <light name="fill" pos="0 -2 1" dir="0 1 -.3" type="spot" cutoff="60" diffuse=".35 .2 .12" castshadow="false"/>
+    <geom name="floor" type="plane" size="3 3 .1" material="floor"/>
+    <geom name="steel_cyl" type="cylinder" pos="0 0 .15" size=".08 .15" material="steel"/>
+    <geom name="copper_ball" type="sphere" pos=".25 .1 .09" size=".09" material="copper"/>
+    <geom name="gold_ball" type="sphere" pos=".02 -.28 .06" size=".06" material="gold"/>
+    <geom name="red_box" type="box" pos="-.2 -.15 .06" size=".06 .06 .06" euler="0 0 25" material="red_plastic"/>
+    <geom name="rubber_cap" type="capsule" pos=".2 -.22 .04" size=".04 .08" euler="0 90 30" material="rubber"/>
+    <geom name="carton" type="box" pos="-.05 .35 .1" size=".12 .09 .1" euler="0 0 -10" material="cardboard"/>
+    <geom name="plate" type="box" pos=".35 .32 .01" size=".15 .1 .01" euler="0 0 15" material="brushed"/>
+    <geom name="led" type="capsule" fromto="-.45 -.4 .02 .45 -.4 .02" size=".01" material="glow"/>
+  </worldbody>
+</mujoco>

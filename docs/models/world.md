@@ -86,6 +86,7 @@ headlight, shadows, reflections, 4× anti-aliasing and a black sky.
 | `shadow_size` | int | `4096` | Shadow-map resolution, 1 to 16384; higher is sharper. |
 | `reflections` | bool | `true` | Reflections on or off; off renders a little faster. |
 | `antialias` | int | `4` | Multisample anti-aliasing samples, 0 to 16; 0 or 1 is off. |
+| `renderer` | string | `"classic"` | `"classic"`, or `"filament"` (experimental): MuJoCo 4.0's physically based renderer draws camera colour; depth, and so point-cloud geometry, stay classic. See [Filament](#filament). |
 
 Each light:
 
@@ -99,6 +100,17 @@ Each light:
 | `cutoff_deg` | float | `45` | `"spot"` only: the cone's half-angle, up to 90. |
 
 Lights in a robot's MJCF (an arm, gripper or base) don't drop the sun.
+
+### Filament
+
+`"renderer": "filament"` renders camera colour with Filament: metals reflect, shadows are soft, emissive materials glow. Depth comes from the classic renderer from the same camera, so colour and depth line up. It's experimental.
+
+- **Where it runs:** macOS, and Linux with a Vulkan driver. On Ubuntu with an Intel or AMD GPU that's `apt install libvulkan1 mesa-vulkan-drivers`; NVIDIA's driver includes Vulkan. Filament's OpenGL backend needs an X display, so headless Linux uses Vulkan. Classic rendering on Linux needs `libegl1 libegl-mesa0`.
+- **Checked at startup:** the module checks once, in a separate process, that Filament can start. Where it can't, the world logs one warning with the reason and renders classic.
+- **Settings it uses:** `shadows`, `reflections`, `antialias` and `shadow_size` apply. `headlight` doesn't.
+- **Materials and lights:** in the MJCF of a scene file or robot (they aren't `lighting` keys), give materials `metallic` and `roughness` for the difference to show. Leave a light's `intensity` attribute unset: Filament reads it in physical units, and small values render black. Unset, it follows `diffuse`.
+- **Coplanar surfaces:** where two surfaces share a plane (a table top at the floor's height), Filament may draw the other one. Keep them a millimeter apart.
+- **Trying it:** `examples/render-compare/` renders a cell both ways.
 
 ## DoCommand
 
