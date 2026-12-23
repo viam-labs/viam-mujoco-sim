@@ -3,7 +3,7 @@
 Attributes:
   world (string, required) - name of the viam-labs:mujoco-sim:world component
   width / height (int)     - image size (default 1280 x 720); width a multiple
-                             of 16 and at least 576, height even
+                             of 16 and at least 640, height even
   fov_deg (float)          - vertical field of view (default 60)
   position / target ([x,y,z] meters) - where the view starts, and what
                              reset_view returns to (default [3, 3, 2] looking
@@ -38,7 +38,7 @@ from viam.resource.types import Model, ModelFamily
 from viam.utils import ValueTypes
 
 from .. import FAMILY, NAMESPACE
-from ..frame_strip import STRIP_CELLS, STRIP_PX, draw_strip
+from ..frame_strip import STRIP_PX, draw_strip
 from ..sim import Contribution, SimManager
 from ..viewer_session import ViewerSession
 from ..viewer_stats import StageTimes, cpu_seconds
@@ -48,7 +48,7 @@ DEFAULT_WIDTH, DEFAULT_HEIGHT = 1280, 720
 DEFAULT_FOV_DEG = 60.0
 DEFAULT_POSITION = (3.0, 3.0, 2.0)
 DEFAULT_TARGET = (0.0, 0.0, 0.5)
-MIN_WIDTH = STRIP_CELLS * STRIP_PX  # a narrower frame can't hold the sequence number
+MIN_WIDTH = 640  # the sequence number's strip needs 576 of it
 FRAME_RATE = 30  # without one viam-server streams at 20 fps
 
 CLIENT_COMMANDS = (

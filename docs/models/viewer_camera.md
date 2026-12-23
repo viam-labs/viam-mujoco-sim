@@ -30,7 +30,7 @@ It has no `frame`: place it with `position` and `target`.
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `world` | string | Yes | | The world component's name. |
-| `width` | int | No | `1280` | Image width in pixels: a multiple of 16 (viam-server's encoder crops the rest), at least 576 (the sequence number's strip). |
+| `width` | int | No | `1280` | Image width in pixels: a multiple of 16 (viam-server's encoder crops the rest), at least 640. |
 | `height` | int | No | `720` | Image height in pixels: even, at least 16. |
 | `fov_deg` | float | No | `60` | Vertical field of view, between 0 and 180. |
 | `position` | [x, y, z] | No | `[3, 3, 2]` | Where the camera starts, in meters, world axes, Z up. |

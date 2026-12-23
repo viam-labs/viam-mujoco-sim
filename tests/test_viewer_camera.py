@@ -61,6 +61,7 @@ def image(camera):
     [
         ({"width": 1000}, "width"),
         ({"width": 320}, "width"),
+        ({"width": 624}, "width"),
         ({"height": 721}, "height"),
         ({"height": 14}, "height"),
         ({"fov_deg": 180}, "fov_deg"),
@@ -73,6 +74,10 @@ def image(camera):
 def test_validate_rejects(attrs, message):
     with pytest.raises(ValueError, match=message):
         MujocoViewerCamera.validate_config(config("v", {"world": "sim-world", **attrs}))
+
+
+def test_validate_accepts_the_narrowest_width():
+    MujocoViewerCamera.validate_config(config("v", {"world": "sim-world", "width": 640}))
 
 
 def test_validate_rejects_a_frame():
