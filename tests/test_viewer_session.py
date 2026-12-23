@@ -239,6 +239,31 @@ def test_driver_only_calls_never_register_anyone(s, command):
     assert not s.state("ghost")["joined"] and s.state("ghost")["viewers"] == 0
 
 
+def test_a_driver_rejoining_watch_only_gives_up_control(s):
+    s.join("a")
+    s.join("b")
+    epoch = s.state("a")["view"]["epoch"]
+    s.join("a", watch_only=True)
+    state = s.state("a")
+    assert state["joined"] and not state["driving"] and not state["driver_present"]
+    assert state["viewers"] == 2 and state["view"]["epoch"] == epoch + 1
+
+
+def test_a_driver_rejoining_keeps_control(s):
+    s.join("a")
+    epoch = s.state("a")["view"]["epoch"]
+    s.join("a")
+    assert s.state("a")["driving"] and s.state("a")["view"]["epoch"] == epoch
+
+
+def test_a_watcher_rejoining_watch_only_leaves_the_driver_alone(s):
+    s.join("a")
+    s.join("b")
+    epoch = s.state("a")["view"]["epoch"]
+    s.join("b", watch_only=True)
+    assert s.state("a")["driving"] and s.state("a")["view"]["epoch"] == epoch
+
+
 def test_set_view_while_following_takes_offsets_from_the_body(s):
     origin = {"box": (1.0, 2.0, 0.5)}
     s.join("a")

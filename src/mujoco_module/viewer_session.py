@@ -86,11 +86,15 @@ class ViewerSession:
 
     def join(self, client_id: str, watch_only: bool = False) -> None:
         """Register a viewer. It drives only if it's alone, so a newcomer never takes a
-        free seat ahead of the people already watching."""
+        free seat ahead of the people already watching. A driver that joins again with
+        watch_only gives up control."""
         with self._locked():
             alone = all(other == client_id for other in self._last_seen)
             self._last_seen[client_id] = self._clock()
-            if alone and not watch_only:
+            if watch_only:
+                if client_id == self._driver:
+                    self._set_driver(None)
+            elif alone:
                 self._set_driver(client_id)
 
     def take_control(self, client_id: str) -> None:

@@ -44,7 +44,7 @@ that identifies one browser tab.
 | Command | Does |
 |---|---|
 | `heartbeat {client_id}` | Send every 3 s. Keeps a joined client. It never registers anyone or grants control: an unknown client gets `joined: false`. |
-| `join {client_id, watch_only}` | Registers a viewer. It drives only if nobody else is joined and `watch_only` is not set. |
+| `join {client_id, watch_only}` | Registers a viewer. It drives only if nobody else is joined and `watch_only` is not set. A driver that joins again keeps control, unless `watch_only` is set: then it gives control up and stays joined, watching. |
 | `take_control {client_id}` | A joined client starts driving, only if nobody is. |
 | `leave {client_id}` | Best effort on tab close. |
 | `set_view {client_id, seq, epoch, position, target}` | Driver only. Moves the camera. |
