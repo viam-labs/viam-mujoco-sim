@@ -3,7 +3,11 @@
 import asyncio
 import importlib.util
 import json
+import logging
+import os
+import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from conftest import EXAMPLES
@@ -151,6 +155,89 @@ def test_swapped_key_arguments_are_not_echoed(monkeypatch, capsys, tmp_path):
     printed = "".join(capsys.readouterr()) + str(exit_info.value)
     assert "UUID" in printed
     assert key not in printed and key_id not in printed
+
+
+FAKE_ID = "00000000-0000-0000-0000-000000000000"
+
+
+def arguments(script_args, out):
+    return [*script_args, "--now", "--label", "x", "--out", str(out)]
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_a_failed_connection_prints_no_argument(swapped, tmp_path):
+    # a real dial, to a port nothing listens on, in its own process: the SDK's
+    # native library writes to the process's streams, past anything Python captures
+    address, key = "127.0.0.1:1", "fake-key-not-a-secret"
+    if swapped:
+        address, key = key, address
+    done = subprocess.run(
+        [sys.executable, str(POC / "measure.py"),
+         *arguments([address, FAKE_ID, key], tmp_path / "x.json")],
+        check=False, capture_output=True, text=True, timeout=120,
+        env={**os.environ, "RUST_LOG": "debug"},  # the script has to override it
+    )
+    assert done.returncode != 0
+    assert "could not connect" in done.stderr
+    for argument in (address, FAKE_ID, key):
+        assert argument not in done.stdout and argument not in done.stderr
+
+
+def connecting(script, monkeypatch, tmp_path, at_address):
+    """Makes main() ready to run with `at_address` for RobotClient's."""
+    monkeypatch.setenv("RUST_LOG", "")  # main() sets it; this puts it back
+    monkeypatch.setattr(script.RobotClient, "at_address", at_address)
+    out = tmp_path / "x.json"
+    argv = ["measure.py", *arguments(["machine.example", FAKE_ID, "fake-key"], out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    return out
+
+
+def test_a_connection_error_is_not_quoted(monkeypatch, capsys, tmp_path):
+    script = load_script()
+    levels = []
+
+    async def fail(address, options):
+        levels.append(options.log_level)
+        raise ConnectionError(f"Unable to establish a connection to {address}")
+
+    connecting(script, monkeypatch, tmp_path, fail)
+    with pytest.raises(SystemExit) as exit_info:
+        asyncio.run(script.main())
+    assert "could not connect" in str(exit_info.value)
+    # from None: the SDK's error would otherwise be printed with any traceback
+    assert exit_info.value.__suppress_context__ and exit_info.value.__cause__ is None
+    printed = "".join(capsys.readouterr()) + str(exit_info.value)
+    assert "machine.example" not in printed and "fake-key" not in printed
+    # the SDK logs the address when it loses the connection mid-run
+    assert levels[0] > logging.CRITICAL and os.environ["RUST_LOG"] == "off"
+
+
+def test_a_failed_close_keeps_the_finished_run(monkeypatch, capsys, tmp_path):
+    script = load_script()
+    saved_at_close = []
+
+    class Robot:
+        resource_names = tuple(SimpleNamespace(name=n, subtype="camera") for n in ADDED)
+
+        async def close(self):
+            saved_at_close.append(out.exists())
+            raise ConnectionError("lost machine.example")
+
+    async def connect(address, options):
+        return Robot()
+
+    async def finished(*args):
+        return samples(script)
+
+    out = connecting(script, monkeypatch, tmp_path, connect)
+    monkeypatch.setattr(script.Generic, "from_robot", lambda robot, name: None)
+    monkeypatch.setattr(script.Camera, "from_robot", lambda robot, name: None)
+    monkeypatch.setattr(script, "measure", finished)
+    asyncio.run(script.main())
+    assert saved_at_close == [True]
+    assert json.loads(out.read_text())["label"] == "run"
+    assert "machine.example" not in "".join(capsys.readouterr())
 
 
 def test_save_prints_even_when_the_write_fails(capsys, tmp_path):

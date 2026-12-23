@@ -52,32 +52,73 @@ The reset at the start of the pick starts the 60 s.
 
 ## Run 2: a driver and two watchers
 
-Open the simulation viewer app in three browser windows, all visible (browsers
-slow down hidden tabs):
+This run gives two things: `measure.py`'s file, as in run 1, and the delay
+report that the simulation viewer app exports.
 
-1. The first one opened drives. Check that it says "You're driving", and turn
-   Follow on with the Husky selected.
-2. The other two say "Watching".
+### 1. Open the viewer three times
 
-Start `measure.py`:
+Open the app's address fresh in three windows, and keep all three visible
+(browsers slow down hidden tabs). Don't make a window by duplicating a tab:
+duplicates share an identity, so the machine counts them as one viewer.
+
+The first one opened drives. Check that it says "You're driving" and
+"2 watching", and that the other two say "Watching". In the driver's window,
+turn on Follow with the Husky selected.
+
+### 2. Check the picture and the renderer
+
+Do this before `measure.py` is started. The picture must show in all three
+windows. Then, in the driver's window:
+
+1. Type `check` in "Run label" and press "Start run".
+2. Orbit for a few seconds, wait 5 seconds, and press "Export run".
+3. Open the downloaded `check.json`. `gl_renderer` (from the camera's
+   `get_timing`) must name a GPU. `llvmpipe` means rendering in software: stop,
+   and fix that before measuring.
+
+If the export is refused because frames can't be read, the video is arriving
+downscaled. Fix that first too.
+
+### 3. Start measure.py, then the pick
+
+In the first terminal:
 
 ```sh
 uv run python examples/viewer-poc/measure.py "$ADDRESS" "$KEY_ID" "$KEY" \
     --seconds 60 --label driver-and-two-watchers --out "$OUT/with-viewers.json"
 ```
 
-When it is waiting, start the pick as in run 1:
+When it says `waiting for a world reset: start mobile_pick.py now`, start the
+pick, which resets the world, in the second:
 
 ```sh
 uv run python examples/mobile-pick/mobile_pick.py "$ADDRESS" "$KEY_ID" "$KEY"
 ```
 
-Drag in the driver's window to orbit, without stopping, until `measure.py`
-finishes.
+### 4. Press "Start run"
+
+Wait until `measure.py` says `measuring for 60 s`. Then type `with-viewers-app`
+in "Run label" in the driver's window and press "Start run". Never press it
+before that: `measure.py` resets the camera's stage timings when it starts
+measuring.
+
+"Start run" resets them too, so the `timing` in `measure.py`'s file covers only
+the shorter part of its run that follows. Take the stages from the app's export.
+
+### 5. Orbit, then export
+
+Drag in the driver's window to orbit, without stopping, for 60 s. Then press
+"Export run" before touching anything else, and save the file in `$OUT`. If the
+browser puts it in the downloads folder without asking, move it, from the
+repository root:
+
+```sh
+mv ~/Downloads/with-viewers-app.json "$OUT/"
+```
 
 ## Results
 
-Each run writes, and prints, one JSON file:
+Each run of `measure.py` writes, and prints, one JSON file:
 
 | Key | Value |
 |---|---|
@@ -87,7 +128,9 @@ Each run writes, and prints, one JSON file:
 | `cpu_pct` | CPU time of `module` and `viam_server` as a percentage of one core, so it can pass 100. Null if the machine can't say. |
 | `timing` | The viewer's [`get_timing`](../../docs/models/viewer_camera.md#commands) for this run, without `cpu_seconds` (totals since each process started; `cpu_pct` covers the run). |
 
-Compare `real_time_factor_mean` and `robot_cam` between the two files.
+Compare `real_time_factor_mean` and `robot_cam` between the two files. The delay
+figures are in the app's export (`with-viewers-app.json`), which the app's README
+describes.
 
 If the last `get_timing` fails, `timing` and both `cpu_pct` values are null and the rest is still
 reported. The result is printed before the file is written.

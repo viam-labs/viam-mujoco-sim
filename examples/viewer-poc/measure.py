@@ -12,7 +12,9 @@ the results to --out. --now starts at once instead of waiting.
 import argparse
 import asyncio
 import json
+import logging
 import math
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -136,7 +138,7 @@ async def measure(
         except Exception as error:
             images = []
             if not samples.failed:
-                print(f"image request failed (carrying on): {error!r}")
+                print(f"image request failed (carrying on): {type(error).__name__}")
         if images:
             samples.latencies_s.append(time.monotonic() - sent)
         else:
@@ -146,7 +148,7 @@ async def measure(
         try:
             reply = await world.do_command({"command": "status"}, timeout=TIMEOUT_S)
         except Exception as error:
-            print(f"status request failed (carrying on): {error!r}")
+            print(f"status request failed (carrying on): {type(error).__name__}")
             return
         samples.real_time_factors.append(reply["real_time_factor"])
 
@@ -162,7 +164,7 @@ async def measure(
         samples.cpu_end = samples.timing["cpu_seconds"]
         samples.cpu_wall_s = cpu_ended - cpu_started
     except Exception as error:
-        print(f"final get_timing failed, so no CPU or timing for this run: {error!r}")
+        print(f"final get_timing failed, so no CPU or timing for this run: {type(error).__name__}")
     return samples
 
 
@@ -174,6 +176,24 @@ def save(result: str, out: Path) -> None:
     except OSError as error:
         raise SystemExit(f"could not write {out}: {error}. The result is printed above")
     print(f"written to {out}")
+
+
+async def connect(address: str, api_key_id: str, api_key: str) -> RobotClient:
+    """Connects without the address or the key ever reaching the output."""
+    # the SDK's native library logs the address on stdout when a dial fails, past anything
+    # Python can catch. It reads this at the first dial
+    os.environ["RUST_LOG"] = "off"
+    options = RobotClient.Options.with_api_key(api_key=api_key, api_key_id=api_key_id)
+    # and its Python side logs the address when a connection drops mid-run
+    options.log_level = logging.CRITICAL + 1
+    try:
+        return await RobotClient.at_address(address, options)
+    except Exception:
+        # from None: the SDK's error quotes the address, which is the key if they were swapped
+        raise SystemExit(
+            "could not connect to the machine. Check that it is online, and the order of "
+            "the arguments: address, key id, key"
+        ) from None
 
 
 async def main() -> None:
@@ -197,10 +217,7 @@ async def main() -> None:
         parser.error("the api key id is not a UUID; the order is: address, key id, key")
     args.out.parent.mkdir(parents=True, exist_ok=True)  # fail before the run, not after
 
-    robot = await RobotClient.at_address(
-        args.address,
-        RobotClient.Options.with_api_key(api_key=args.api_key, api_key_id=args.api_key_id),
-    )
+    robot = await connect(args.address, args.api_key_id, args.api_key)
     try:
         cameras = {r.name for r in robot.resource_names if r.subtype == "camera"}
         for name, advice in MISSING.items():
@@ -221,9 +238,13 @@ async def main() -> None:
             args.label,
             args.seconds,
         )
+        # before closing, which can fail and would lose the finished run
+        save(json.dumps(summarize(samples), indent=2), args.out)
     finally:
-        await robot.close()
-    save(json.dumps(summarize(samples), indent=2), args.out)
+        try:
+            await robot.close()
+        except Exception as error:  # by type only: its text can quote the address
+            print(f"closing the connection failed: {type(error).__name__}")
 
 
 if __name__ == "__main__":
