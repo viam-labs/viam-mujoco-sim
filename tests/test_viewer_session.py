@@ -237,3 +237,22 @@ def test_ignored_set_view_keeps_its_sender_joined(s, clock):
 def test_driver_only_calls_never_register_anyone(s, command):
     command(s, "ghost")
     assert not s.state("ghost")["joined"] and s.state("ghost")["viewers"] == 0
+
+
+def test_set_view_while_following_takes_offsets_from_the_body(s):
+    origin = {"box": (1.0, 2.0, 0.5)}
+    s.join("a")
+    s.follow("a", "box", origin.get)
+    s.set_view("a", 1, s.state("a")["view"]["epoch"], (2.0, -1.0, 1.0), (0.25, 0.0, 0.0))
+    view = s.capture(origin.get)
+    assert (view.position, view.target) == ((3.0, 1.0, 1.5), (1.25, 2.0, 0.5))
+    origin["box"] = (-4.0, 2.0, 0.5)
+    view = s.capture(origin.get)
+    assert (view.position, view.target) == ((-2.0, 1.0, 1.5), (-3.75, 2.0, 0.5))
+
+
+def test_take_control_from_a_stranger_does_nothing(s):
+    s.take_control("ghost")
+    state = s.state("ghost")
+    assert not state["joined"] and not state["driving"] and not state["driver_present"]
+    assert state["viewers"] == 0 and state["view"]["epoch"] == 0

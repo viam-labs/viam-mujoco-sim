@@ -295,7 +295,9 @@ def test_existing_cameras_keep_streaming(viewer):
     ]
     for thread in threads:
         thread.start()
+    deadline = time.monotonic() + 60  # for them all, so a deadlock fails in one minute
     for thread in threads:
-        thread.join(timeout=60)
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    assert not [t.name for t in threads if t.is_alive()], "streams are stuck"
     assert errors == []
     assert len(counts) == 8

@@ -223,6 +223,33 @@ def test_followed_prop_stays_centred(sim):
     assert np.subtract(after.position, before.position) == pytest.approx((1.0, 0.0, 0.0), abs=1e-12)
 
 
+def test_a_frame_s_view_and_state_come_from_one_step(running_sim, monkeypatch):
+    running_sim.configure_world(WorldConfig.from_attrs({"props": [BLOCK], "real_time": False}))
+    session = running_sim.viewer_session("v", (1.5, 1.0, 1.0), (0, 0, 0))
+    session.join("x")
+    running_sim.run(lambda: session.follow("x", "pick_block", running_sim.origin_of))
+    # the offset is zero, so a frame's target is wherever the block was when it was captured
+    session.set_view("x", 1, session.state("x")["view"]["epoch"], (1.0, 1.0, 1.0), (0, 0, 0))
+
+    def carry(dt):  # every step, on the sim thread
+        running_sim.data.joint("pick_block").qpos[0] += 1e-4
+
+    running_sim.run(lambda: running_sim.step_callbacks.__setitem__("carry", carry))
+    drawn = []  # (what the camera looks at, where the block is in the state drawn)
+    draw_frame = running_sim._draw
+
+    def record(model, data, lights, camera, *args):
+        drawn.append((camera.lookat.copy(), data.body("pick_block").xpos.copy()))
+        return draw_frame(model, data, lights, camera, *args)
+
+    monkeypatch.setattr(running_sim, "_draw", record)
+    for _ in range(20):
+        running_sim.render_view(session, 64, 48, 60.0, StageTimes())
+    for lookat, block in drawn:
+        assert lookat == pytest.approx(block, abs=1e-12)
+    assert drawn[-1][1][0] - drawn[0][1][0] > 1e-3  # it did move while we watched
+
+
 def test_removed_prop_stops_following_without_a_jump(sim):
     session = follower(sim, "pick_block")
     before = session.capture(sim.origin_of)
