@@ -136,15 +136,17 @@ A run is only saved if it was measured over one unbroken connection. `measure.py
 and exits non-zero, so run it again, if while it waits for the reset or measures:
 
 - the connection drops, even if it comes back;
-- a `status` request times out, or three image requests in a row do;
-- a process on the machine restarts (its CPU time goes backwards);
+- a `status` request times out, or three image requests in a row do, or the last one does;
+- the module restarts, as it also does when `viam-server` restarts (its `heartbeat` returns a new
+  `session`);
 - anything else it needs fails, such as the first `get_timing`. The message then names the type of
   error instead of saying the connection was lost.
 
 A single image that times out, or an image or `status` request that the machine answers with an
 error, doesn't end the run.
 
-If only the last `get_timing` fails, `timing` and both `cpu_pct` values are null and the rest is still
-reported. The result is printed before the file is written.
+If only the last `get_timing` or the `heartbeat` after it fails, `timing` and both `cpu_pct` values
+are null and the rest is still reported. Without that last `heartbeat`, a restart can't be ruled out
+for the rest either; `measure.py` prints a line saying so. The result is printed before the file is written.
 
 `--now` starts measuring at once instead of waiting for a reset.

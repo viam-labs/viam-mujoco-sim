@@ -39,10 +39,7 @@ LOST = (
     "lost the connection to the machine, so the run is incomplete and nothing was saved. "
     "Check that the machine is online, then run it again"
 )
-RESTARTED = (
-    "a process on the machine restarted during the run (its CPU time went backwards), "
-    "so nothing was saved. Run it again"
-)
+RESTARTED = "the module restarted during the run, so nothing was saved. Run it again"
 
 MISSING = {
     VIEWER: (
@@ -115,6 +112,12 @@ def connection_failed(error: Exception) -> bool:
     return isinstance(error, (OSError, StreamTerminatedError))
 
 
+def describe(error: Exception) -> str:
+    """The error's type and gRPC status, without its text, which can quote the address."""
+    name = type(error).__name__
+    return f"{name} {error.status.name}" if isinstance(error, GRPCError) else name
+
+
 def next_send(last_sent: float, now: float, period: float) -> float:
     """When to send the next request, given when the last one was sent and its reply arrived
     (now): a period after that send, or at once if that has passed. Nothing is made up later."""
@@ -149,10 +152,19 @@ async def read_timing(viewer: Camera, reset: bool) -> tuple[dict[str, Any], floa
     return dict(timing), (before + time.monotonic()) / 2
 
 
+async def read_session(viewer: Camera) -> str:
+    """An id that is new in each module process. A heartbeat from a client that never joined
+    changes nothing."""
+    command = {"command": "heartbeat", "client_id": "measure.py"}
+    return (await viewer.do_command(command, timeout=TIMEOUT_S))["session"]
+
+
 async def measure(
     world: Generic, viewer: Camera, robot_cam: Camera, label: str, seconds: float
 ) -> Samples:
     samples = Samples(label)
+    # read before the first get_timing and after the last, so a restart can't fall between
+    session = await read_session(viewer)
     timing, cpu_started = await read_timing(viewer, reset=True)
     samples.cpu_start = timing["cpu_seconds"]
     start = time.monotonic()
@@ -174,7 +186,7 @@ async def measure(
                 raise
             images = []
             if not samples.failed:
-                print(f"image request failed (carrying on): {type(error).__name__}")
+                print(f"image request failed (carrying on): {describe(error)}")
         else:
             timeouts = 0
         if images:
@@ -188,12 +200,14 @@ async def measure(
         except Exception as error:
             if connection_failed(error):
                 raise
-            print(f"status request failed (carrying on): {type(error).__name__}")
+            print(f"status request failed (carrying on): {describe(error)}")
             return
         samples.real_time_factors.append(reply["real_time_factor"])
 
     async def images() -> None:
         await poll(IMAGE_HZ, seconds, start, image)
+        if timeouts:  # nothing came after it to show that the connection was still there
+            raise TimeoutError
         # longer than asked if the last reply was late, so that fps allows for it
         samples.seconds = max(seconds, time.monotonic() - start)
 
@@ -208,17 +222,24 @@ async def measure(
         for task in polls:  # when one gives up, stop the other at once
             task.cancel()
     try:
-        samples.timing, cpu_ended = await read_timing(viewer, reset=False)
-        samples.cpu_end = samples.timing["cpu_seconds"]
+        timing, cpu_ended = await read_timing(viewer, reset=False)
+        samples.cpu_end = timing["cpu_seconds"]
         samples.cpu_wall_s = cpu_ended - cpu_started
+        samples.timing = timing
     except Exception as error:
         # if the machine is gone, this fails too and the run isn't kept
         await world.do_command({"command": "status"}, timeout=TIMEOUT_S)
-        print(f"final get_timing failed, so no CPU or timing for this run: {type(error).__name__}")
-    for process, before in samples.cpu_start.items():
-        after = samples.cpu_end.get(process)
-        if before and after and after < before:  # 0 and None are unknown, as in summarize()
+        print(f"final get_timing failed, so no CPU or timing for this run: {describe(error)}")
+    try:
+        if await read_session(viewer) != session:
             raise SystemExit(RESTARTED)
+    except Exception as error:
+        await world.do_command({"command": "status"}, timeout=TIMEOUT_S)
+        samples.timing, samples.cpu_end = {}, {}  # could be a new process's
+        print(
+            "final heartbeat failed, so a module restart can't be ruled out: no CPU or timing "
+            f"for this run: {describe(error)}"
+        )
     return samples
 
 
@@ -302,11 +323,8 @@ async def main(saved: list[Path] | None = None) -> None:
                 args.seconds,
             )
         except Exception as error:  # by type and status only: its text can quote the address
-            kind = type(error).__name__
-            if isinstance(error, GRPCError):
-                kind += f" {error.status.name}"
             what = LOST if connection_failed(error) else "the run failed, so nothing was saved"
-            raise SystemExit(f"{what} ({kind})") from None
+            raise SystemExit(f"{what} ({describe(error)})") from None
         # before closing, which can fail and would lose the finished run
         save(json.dumps(summarize(samples), indent=2), args.out)
         if saved is not None:

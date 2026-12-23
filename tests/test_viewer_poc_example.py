@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -304,6 +305,8 @@ def running(script, monkeypatch, tmp_path, *, world, monitor=None, close=None, n
         raise ConnectionError("lost machine.example")
 
     out = connecting(script, monkeypatch, tmp_path, connect)
+    monkeypatch.setattr(script, "IMAGE_HZ", 20)
+    monkeypatch.setattr(script, "STATUS_HZ", 10)
     if not now:
         sys.argv.remove("--now")
     sys.argv += ["--seconds", "0.3"]
@@ -315,7 +318,7 @@ def running(script, monkeypatch, tmp_path, *, world, monitor=None, close=None, n
     return out
 
 
-REPLY = {"sim_time": 1.0, "real_time_factor": 0.9, "cpu_seconds": {}}
+REPLY = {"sim_time": 1.0, "real_time_factor": 0.9, "cpu_seconds": {}, "session": "a"}
 
 
 async def answers(command):
@@ -340,7 +343,7 @@ def test_the_sdk_giving_up_on_the_connection(now, monkeypatch, capsys, caplog, t
     script = load_script()
 
     async def hangs_after_start(command):
-        if command == {"command": "get_timing", "reset": True}:
+        if command["command"] == "heartbeat" or command.get("reset"):
             return REPLY
         await asyncio.sleep(60)
 
@@ -414,10 +417,7 @@ def fails(kind, when, error):
     return world
 
 
-SECONDS = {"image": 0.5, "status": 1.1}  # status is first polled a second in
-
-
-def ran(script, monkeypatch, tmp_path, world, seconds=0.5):
+def ran(script, monkeypatch, tmp_path, world, seconds=0.25):
     out = running(script, monkeypatch, tmp_path, world=world)
     sys.argv += ["--seconds", str(seconds)]
     script.run()
@@ -431,6 +431,8 @@ def ran(script, monkeypatch, tmp_path, world, seconds=0.5):
         ("image", [2], StreamTerminatedError("machine.example")),
         ("image", [2], GRPCError(Status.UNAVAILABLE, "machine.example")),
         ("image", [2, 3, 4], TimeoutError()),
+        ("image", [5], TimeoutError()),  # the last of the run
+        ("image", [5], GRPCError(Status.DEADLINE_EXCEEDED, "machine.example")),
         ("status", [1], OSError("machine.example")),
         ("status", [1], TimeoutError()),
         ("status", [1], GRPCError(Status.DEADLINE_EXCEEDED, "machine.example")),
@@ -440,6 +442,8 @@ def ran(script, monkeypatch, tmp_path, world, seconds=0.5):
         "stream",
         "unavailable",
         "images-time-out",
+        "last-image-times-out",
+        "last-image-deadline",
         "status-os",
         "status-timeout",
         "deadline",
@@ -450,7 +454,7 @@ def test_a_connection_failure_while_measuring_abandons_the_run(
 ):
     script = load_script()
     with pytest.raises(SystemExit) as exit_info:
-        ran(script, monkeypatch, tmp_path, fails(kind, when, error), SECONDS[kind])
+        ran(script, monkeypatch, tmp_path, fails(kind, when, error))
     lost(exit_info, capsys, caplog, tmp_path / "x.json")
 
 
@@ -458,17 +462,21 @@ def test_a_connection_failure_while_measuring_abandons_the_run(
     "kind,when,error,failed",
     [
         ("image", [2], TimeoutError(), 1),
-        ("image", [1, 2, 4, 5], TimeoutError(), 4),  # never three in a row
+        ("image", [1, 2, 4], TimeoutError(), 3),  # never three in a row, nor the last
         ("image", [2, 3, 4], GRPCError(Status.UNKNOWN, "no frame"), 3),
         ("status", [1], GRPCError(Status.UNKNOWN, "busy"), 0),
     ],
 )
 def test_a_failed_request_on_a_live_machine_is_carried_on(
-    kind, when, error, failed, monkeypatch, tmp_path
+    kind, when, error, failed, monkeypatch, capsys, tmp_path
 ):
     script = load_script()
-    out = ran(script, monkeypatch, tmp_path, fails(kind, when, error), SECONDS[kind])
+    out = ran(script, monkeypatch, tmp_path, fails(kind, when, error))
     assert json.loads(out.read_text())["robot_cam"]["failed"] == failed
+    named = type(error).__name__
+    if isinstance(error, GRPCError):
+        named += f" {error.status.name}"
+    assert f"{kind} request failed (carrying on): {named}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -501,29 +509,70 @@ def test_an_error_that_is_not_the_connection_is_not_called_one(
     assert not (tmp_path / "x.json").exists()
 
 
-@pytest.mark.parametrize(
-    "start,end,kept",
-    [
-        ((5.0, 5.0), (1.0, 9.0), False),
-        ((5.0, 5.0), (9.0, 1.0), False),
-        ((5.0, 0), (9.0, 1.0), True),  # 0 is null: unknown, not backwards
-        ((5.0, 5.0), (9.0, None), True),
-    ],
-)
-def test_cpu_time_going_backwards_is_a_restart(start, end, kept, monkeypatch, tmp_path):
-    script = load_script()
+def machine(session_at_end="a", replaced=None, final_timing=None, final_heartbeat=None):
+    """A machine whose CPU time only goes up. `replaced` is when its module process is, and
+    the other two are errors that the run's last get_timing and heartbeat fail with."""
+    state = {"session": "a", "heartbeats": 0}
 
     async def world(command):
-        values = start if command.get("reset") else end
-        return {**REPLY, "cpu_seconds": dict(zip(("module", "viam_server"), values))}
+        if command["command"] == "heartbeat":
+            state["heartbeats"] += 1
+            if state["heartbeats"] == 2:
+                if final_heartbeat:
+                    raise final_heartbeat
+                if session_at_end != "a":
+                    state["session"] = session_at_end
+        if command["command"] != "get_timing":
+            return {**REPLY, "session": state["session"]}
+        start = command["reset"]
+        if start and replaced == "before the first get_timing":
+            state["session"] = "b"
+        if not start:
+            if final_timing:
+                raise final_timing
+            if replaced == "after the final get_timing":
+                state["session"] = "b"
+        cpu = 3.0 if start else 4.0
+        return {**REPLY, "cpu_seconds": {"module": cpu, "viam_server": cpu}}
 
-    if kept:
-        assert ran(script, monkeypatch, tmp_path, world, 0.3).exists()
-    else:
-        with pytest.raises(SystemExit) as exit_info:
-            ran(script, monkeypatch, tmp_path, world, 0.3)
-        assert "restarted" in exit_info.value.code
-        assert not (tmp_path / "x.json").exists()
+    return world
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"session_at_end": "b"},
+        {"replaced": "before the first get_timing"},
+        {"replaced": "after the final get_timing"},
+        {"session_at_end": "b", "final_timing": GRPCError(Status.UNKNOWN, "no")},
+    ],
+    ids=["during", "before-first-timing", "after-last-timing", "final-timing-fails"],
+)
+def test_a_new_module_process_rejects_the_run(changes, monkeypatch, tmp_path):
+    script = load_script()
+    with pytest.raises(SystemExit) as exit_info:
+        ran(script, monkeypatch, tmp_path, machine(**changes))
+    assert "restarted" in exit_info.value.code
+    assert not (tmp_path / "x.json").exists()
+
+
+def test_the_same_module_process_keeps_the_cpu_figures(monkeypatch, tmp_path):
+    script = load_script()
+    out = ran(script, monkeypatch, tmp_path, machine())
+    assert json.loads(out.read_text())["cpu_pct"]["module"] > 0
+
+
+@pytest.mark.parametrize("failing", ["final_timing", "final_heartbeat"])
+def test_a_final_reading_that_fails_leaves_nulls(failing, monkeypatch, capsys, tmp_path):
+    script = load_script()
+    error = GRPCError(Status.UNKNOWN, "at machine.example")
+    out = ran(script, monkeypatch, tmp_path, machine(**{failing: error}))
+    result = json.loads(out.read_text())
+    assert result["cpu_pct"] == {"module": None, "viam_server": None}
+    assert result["timing"] is None
+    assert result["robot_cam"]["fps"] > 0
+    printed = capsys.readouterr().out
+    assert "GRPCError UNKNOWN" in printed and "machine.example" not in printed
 
 
 # A real RPC server for measure.py's real RobotClient. On its fifth image it does `mode`.
@@ -536,7 +585,7 @@ from viam.proto.common import ResponseMetadata
 from viam.rpc.server import Server
 
 PORT, MODE = int(sys.argv[1]), sys.argv[2]
-calls = {"image": 0, "get_timing": 0}
+calls = {"image": 0, "get_timing": 0, "heartbeat": 0}
 
 
 class World(Generic):
@@ -558,9 +607,11 @@ class Cam(Camera):
     async def get_properties(self, **kwargs): raise NotImplementedError
 
     async def do_command(self, command, **kwargs):
-        calls["get_timing"] += 1
-        cpu = 1.0 if MODE == "backwards" and calls["get_timing"] == 2 else 10.0 + calls["get_timing"]
-        return {"cpu_seconds": {"module": cpu, "viam_server": 5.0 + calls["get_timing"]}}
+        kind = command["command"]
+        calls[kind] += 1
+        if kind == "heartbeat":
+            return {"session": "b" if MODE == "replaced" and calls[kind] == 2 else "a"}
+        return {"cpu_seconds": {"module": 10.0 + calls[kind], "viam_server": 5.0 + calls[kind]}}
 
 
 
@@ -596,22 +647,23 @@ measure.run()
 """
 
 
-@pytest.mark.parametrize(
-    "mode,seconds,said",
-    [
-        ("ok", 1, None),
-        ("restart", 3, "lost the connection"),  # long enough for the server to be back
-        ("freeze", 3, "lost the connection"),  # status is first polled a second in
-        ("backwards", 1, "restarted"),
-    ],
-)
-def test_against_a_server(mode, seconds, said, tmp_path):
+# mode: how long to measure for, and what measure.py says if it rejects the run
+SERVER_CASES = {
+    "ok": (1, None),
+    "restart": (3, "lost the connection"),  # long enough for the server to be back
+    "freeze": (3, "lost the connection"),
+    "replaced": (1, "restarted"),
+}
+
+
+def against_a_server(mode, directory):
+    """measure.py's run against a server of its own: the address, the result and the file."""
     with socket.socket() as free:
         free.bind(("localhost", 0))
         port = free.getsockname()[1]
-    (tmp_path / "server.py").write_text(SERVER)
+    (directory / f"{mode}.py").write_text(SERVER)
     server = subprocess.Popen(
-        [sys.executable, str(tmp_path / "server.py"), str(port), mode],
+        [sys.executable, str(directory / f"{mode}.py"), str(port), mode],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -623,8 +675,9 @@ def test_against_a_server(mode, seconds, said, tmp_path):
                     break
             assert server.poll() is None and time.monotonic() < deadline, "the server didn't start"
             time.sleep(0.05)
-        address, out = f"localhost:{port}", tmp_path / "x.json"
+        address, out = f"localhost:{port}", directory / f"{mode}.json"
         arguments_ = arguments([address, FAKE_ID, "fake-key"], out)
+        seconds = str(SERVER_CASES[mode][0])
         done = subprocess.run(
             [
                 sys.executable,
@@ -633,7 +686,7 @@ def test_against_a_server(mode, seconds, said, tmp_path):
                 str(POC / "measure.py"),
                 *arguments_,
                 "--seconds",
-                str(seconds),
+                seconds,
             ],
             check=False,
             capture_output=True,
@@ -643,6 +696,22 @@ def test_against_a_server(mode, seconds, said, tmp_path):
     finally:
         server.kill()
         server.wait()
+    return address, done, out
+
+
+@pytest.fixture(scope="module")
+def server_runs(tmp_path_factory):
+    """All of them at once: each is mostly waiting for processes to start and to dial."""
+    directory = tmp_path_factory.mktemp("servers")
+    with ThreadPoolExecutor(len(SERVER_CASES)) as pool:
+        runs = {mode: pool.submit(against_a_server, mode, directory) for mode in SERVER_CASES}
+    return runs
+
+
+@pytest.mark.parametrize("mode", SERVER_CASES)
+def test_against_a_server(mode, server_runs):
+    address, done, out = server_runs[mode].result()
+    said = SERVER_CASES[mode][1]
     printed = done.stdout + done.stderr
     assert address not in printed and "fake-key" not in printed
     if said is None:
@@ -671,6 +740,8 @@ def test_a_failed_final_get_timing_keeps_the_run():
 
     class Viewer:
         async def do_command(self, command, **kwargs):
+            if command["command"] == "heartbeat":
+                return {"session": "a"}
             if not command["reset"]:
                 raise ConnectionError("gone")
             return {"cpu_seconds": {"module": 10.0, "viam_server": 5.0}}
