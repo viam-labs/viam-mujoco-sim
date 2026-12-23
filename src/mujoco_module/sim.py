@@ -1395,7 +1395,11 @@ class SimManager:
     ) -> tuple[np.ndarray, int]:
         """RGB of the session's view, and the seq of the command that set it.
         The view and the state come from one sim-thread step, so a followed
-        body sits still in the picture. Threads as in render()."""
+        body sits still in the picture. Threads as in render().
+
+        The "wait" time runs from this call until drawing starts: waiting for
+        the sim thread, the snapshot, and waiting for the render thread."""
+        entered = time.perf_counter()
 
         def snapshot() -> tuple[mujoco.MjModel, mujoco.MjData, Any, Captured]:
             self.require_world()
@@ -1407,19 +1411,17 @@ class SimManager:
             data: mujoco.MjData,
             lights: Any,
             view: Captured,
-            submitted: float,
         ) -> tuple[np.ndarray, int]:
             started = time.perf_counter()
-            times.add("wait", started - submitted)
+            times.add("wait", started - entered)
             camera, session.last_azimuth = _free_camera(view, session.last_azimuth)
             rgb, _ = self._draw(model, data, lights, camera, width, height, None, None, fov_deg)
             times.add("render", time.perf_counter() - started)
             return rgb, view.seq
 
         if self._render_pool is None:
-            return self.run(lambda: draw(*snapshot(), time.perf_counter()))
-        state = self.run(snapshot)
-        return self._render_pool.submit(draw, *state, time.perf_counter()).result(timeout=30.0)
+            return self.run(lambda: draw(*snapshot()))
+        return self._render_pool.submit(draw, *self.run(snapshot)).result(timeout=30.0)
 
     def _close_renderers(self) -> None:
         for renderer in self._renderers.values():

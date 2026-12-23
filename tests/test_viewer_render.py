@@ -1,3 +1,6 @@
+import threading
+import time
+
 import numpy as np
 import pytest
 
@@ -100,6 +103,61 @@ def test_each_frame_is_timed(sim):
     stats = times.snapshot()
     assert stats["wait"]["count"] == 1 and stats["render"]["count"] == 1
     assert stats["render"]["median_ms"] > 0
+
+
+HOLD = 0.1  # how long the sim thread is kept busy, seconds
+
+
+def assert_one_wait_covering_the_hold(times):
+    wait = times.snapshot()["wait"]
+    assert wait["count"] == 1 and wait["median_ms"] >= HOLD * 900
+
+
+def test_wait_covers_a_busy_sim_thread(running_sim):
+    running_sim.configure_world(SCENE)
+    session = running_sim.viewer_session("v", (1, 1, 1), (0, 0, 0))
+    busy = threading.Event()
+
+    def hold():
+        busy.set()
+        # count the hold from when the frame is queued behind it, so a slow machine can't shorten it
+        while running_sim._tasks.empty():
+            time.sleep(0.001)
+        time.sleep(HOLD)
+
+    holder = threading.Thread(target=running_sim.run, args=(hold,))
+    holder.start()
+    assert busy.wait(5)
+    times = StageTimes()
+    draw(running_sim, session, times)
+    holder.join(5)
+    assert_one_wait_covering_the_hold(times)
+
+
+def test_wait_covers_a_busy_sim_thread_without_a_render_thread(sim, monkeypatch):
+    run = sim.run
+
+    def busy(fn):
+        time.sleep(HOLD)
+        return run(fn)
+
+    monkeypatch.setattr(sim, "run", busy)
+    times = StageTimes()
+    draw(sim, sim.viewer_session("v", (1, 1, 1), (0, 0, 0)), times)
+    assert_one_wait_covering_the_hold(times)
+
+
+def test_a_failed_snapshot_is_not_timed(sim, monkeypatch):
+    session = sim.viewer_session("v", (1, 1, 1), (0, 0, 0))
+
+    def fail(*args):
+        raise RuntimeError("no view")
+
+    monkeypatch.setattr(session, "capture", fail)
+    times = StageTimes()
+    with pytest.raises(RuntimeError, match="no view"):
+        draw(sim, session, times)
+    assert times.snapshot()["wait"]["count"] == 0
 
 
 def test_followable_lists_bases_then_movable_props(sim):
