@@ -42,6 +42,12 @@
       "markdown_link": "docs/models/camera.md"
     },
     {
+      "model": "viam-labs:mujoco-sim:viewer_camera",
+      "api": "rdk:component:camera",
+      "short_description": "A movable view of the scene for the simulation viewer app",
+      "markdown_link": "docs/models/viewer_camera.md"
+    },
+    {
       "model": "viam-labs:mujoco-sim:base",
       "api": "rdk:component:base",
       "short_description": "A Viam Rover, a Clearpath Husky, or your own MJCF or URDF base",

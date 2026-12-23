@@ -19,6 +19,7 @@ import math
 import queue
 import threading
 import time
+import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -42,6 +43,8 @@ from .meshes import (
     parse_texture,
 )
 from .shapes import GEOM_TYPES, mj_size, prop_shape
+from .viewer_session import Captured, Vec3, ViewerSession
+from .viewer_stats import StageTimes
 
 LOGGER = getLogger("viam-mujoco-sim")
 
@@ -522,6 +525,24 @@ def _blocked_at(
     return len(poses), 0.0
 
 
+def _free_camera(view: Captured, last_azimuth: float) -> tuple[mujoco.MjvCamera, float]:
+    """view as a free camera orbiting its target, and the azimuth it used.
+
+    Looking straight up or down has no heading, so it keeps the last one rather
+    than spinning the picture."""
+    forward = np.subtract(view.target, view.position)
+    distance = float(np.linalg.norm(forward))
+    x, y, z = (float(v) for v in forward / distance)
+    azimuth = math.degrees(math.atan2(y, x)) if math.hypot(x, y) > 1e-6 else last_azimuth
+    camera = mujoco.MjvCamera()
+    camera.type = mujoco.mjtCamera.mjCAMERA_FREE
+    camera.lookat[:] = view.target
+    camera.distance = distance
+    camera.azimuth = azimuth
+    camera.elevation = math.degrees(math.asin(max(-1.0, min(1.0, z))))
+    return camera, azimuth
+
+
 class SimManager:
     """Owns the sim thread. Get the process-wide instance via SimManager.get()."""
 
@@ -547,6 +568,10 @@ class SimManager:
         self.model: mujoco.MjModel | None = None
         self.data: mujoco.MjData | None = None
         self.generation = 0
+        self.session_id = uuid.uuid4().hex  # tells a browser the module restarted
+        # by camera name. Kept here, not in the camera component, so a viewer
+        # keeps its view and its driver when the component is rebuilt.
+        self.viewers: dict[str, ViewerSession] = {}
         self._contributions: dict[str, Contribution] = {}
         self._built: set[str] = set()  # the contributions in the current model
         self._prop_names: tuple[str, ...] = ()  # the movable props in the current model
@@ -1207,6 +1232,13 @@ class SimManager:
             self._renderers[(width, height)] = renderer
         return renderer
 
+    @property
+    def filament_drawing(self) -> bool:
+        """Whether Filament draws camera colour: the world asks for it and it
+        hasn't turned out that it can't run here (then classic draws)."""
+        cfg = self.cfg
+        return cfg is not None and cfg.lighting.renderer == "filament" and self._filament_off is None
+
     def _filament_renderer(self, model: mujoco.MjModel, lights: Any) -> filament.FilamentRenderer | None:
         """Filament for model, on the rendering thread; None renders classic: the
         world doesn't ask for Filament, or it can't run here (warned once)."""
@@ -1230,13 +1262,18 @@ class SimManager:
         model: mujoco.MjModel,
         data: mujoco.MjData,
         lights: Any,
-        camera: str,
+        camera: str | mujoco.MjvCamera,
         width: int,
         height: int,
         depth_size: tuple[int, int] | None,
         near_m: float | None,
+        fov_deg: float | None = None,
     ) -> tuple[np.ndarray, np.ndarray | None]:
+        """fov_deg is for a free camera; a named one carries its own."""
         default_near = model.vis.map.znear
+        default_fov = model.vis.global_.fovy
+        if fov_deg is not None:
+            model.vis.global_.fovy = fov_deg
         if near_m is not None:
             model.vis.map.znear = near_m / model.stat.extent
         try:
@@ -1263,6 +1300,7 @@ class SimManager:
                 renderer.disable_depth_rendering()
         finally:
             model.vis.map.znear = default_near
+            model.vis.global_.fovy = default_fov
         far = model.vis.map.zfar * model.stat.extent
         meters[meters >= far * 0.999] = 0.0
         return rgb, meters
@@ -1287,22 +1325,116 @@ class SimManager:
 
         def snapshot() -> tuple[mujoco.MjModel, mujoco.MjData, Any]:
             self.require_world()
-            assert self.model is not None and self.data is not None and self.cfg is not None
+            assert self.model is not None
             if mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, camera) < 0:
                 raise RuntimeError(
                     f"camera {camera!r} is not in the scene; if its frame parent is "
                     "another mujoco-sim component, configure that component"
                 )
-            if self._render_pool is None:
-                return self.model, self.data, self.cfg.lighting
-            data = mujoco.MjData(self.model)
-            mujoco.mj_copyData(data, self.model, self.data)
-            return self.model, data, self.cfg.lighting
+            return self._state_to_draw()
 
         args = (camera, width, height, depth_size, near_m)
         if self._render_pool is None:
             return self.run(lambda: self._draw(*snapshot(), *args))
         return self._render_pool.submit(self._draw, *self.run(snapshot), *args).result(timeout=30.0)
+
+    def _state_to_draw(self) -> tuple[mujoco.MjModel, mujoco.MjData, Any]:
+        """The model, state and lighting a frame is drawn from: a copy of the
+        state when the render thread draws it, so the steps can carry on. Sim
+        thread."""
+        assert self.model is not None and self.data is not None and self.cfg is not None
+        if self._render_pool is None:
+            return self.model, self.data, self.cfg.lighting
+        data = mujoco.MjData(self.model)
+        mujoco.mj_copyData(data, self.model, self.data)
+        return self.model, data, self.cfg.lighting
+
+    # ------------------------------------------------------------------
+    # browser viewer: a free camera placed at render time, so moving it
+    # neither rebuilds the model nor disturbs the physics
+    # ------------------------------------------------------------------
+
+    def viewer_session(self, name: str, position: Vec3, target: Vec3) -> ViewerSession:
+        """The session of the viewer camera `name`, made on first use. position
+        and target are where reset_view goes; an existing view stays put."""
+        session = self.viewers.get(name)
+        if session is None:
+            # setdefault: two callers at once must end up with the same session
+            session = self.viewers.setdefault(name, ViewerSession(position, target))
+        session.set_start(position, target)
+        return session
+
+    def followable(self) -> list[str]:
+        """What a viewer can follow: bases, then the movable props."""
+
+        def read() -> list[str]:
+            props = self._movable_props() if self.cfg is not None else []
+            return [*self.bases, *(p.name for p in props)]
+
+        return self.run(read)
+
+    def origin_of(self, name: str) -> Vec3 | None:
+        """Where a followable body is in the world, None if it's gone. Sim
+        thread only: a session calls this while holding its lock, so waiting on
+        another thread here could deadlock."""
+        if self.model is None or self.data is None:
+            return None
+        base = self.bases.get(name)
+        if base is not None:
+            body = base.chassis_body
+        elif name in self._prop_names:
+            body = name
+        else:
+            return None
+        index = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, body)
+        if index < 0:
+            return None
+        x, y, z = (float(v) for v in self.data.xpos[index])  # a copy, not a live view
+        return (x, y, z)
+
+    def render_view(
+        self,
+        session: ViewerSession,
+        width: int,
+        height: int,
+        fov_deg: float,
+        times: StageTimes,
+    ) -> tuple[np.ndarray, int]:
+        """RGB of the session's view, and the seq of the command that set it.
+        The view and the state come from one sim-thread step, so a followed
+        body sits still in the picture. Threads as in render().
+
+        "sim_wait" runs from this call until the snapshot begins on the sim
+        thread: a move that arrives in that time is still in this frame. "wait"
+        runs from there until drawing starts: the snapshot, and waiting for the
+        render thread."""
+        entered = time.perf_counter()
+
+        def snapshot() -> tuple[mujoco.MjModel, mujoco.MjData, Any, Captured, float]:
+            begun = time.perf_counter()
+            self.require_world()
+            view = session.capture(self.origin_of)
+            return (*self._state_to_draw(), view, begun)
+
+        def draw(
+            model: mujoco.MjModel,
+            data: mujoco.MjData,
+            lights: Any,
+            view: Captured,
+            begun: float,
+        ) -> tuple[np.ndarray, int]:
+            started = time.perf_counter()
+            # both added here, so that a failed snapshot adds neither
+            times.add("sim_wait", begun - entered)
+            times.add("wait", started - begun)
+            camera, session.last_azimuth = _free_camera(view, session.last_azimuth)
+            rgb, _ = self._draw(model, data, lights, camera, width, height, None, None, fov_deg)
+            times.add("render", time.perf_counter() - started)
+            return rgb, view.seq
+
+        if self._render_pool is None:
+            return self.run(lambda: draw(*snapshot()))
+        return self._render_pool.submit(draw, *self.run(snapshot)).result(timeout=30.0)
 
     def _close_renderers(self) -> None:
         for renderer in self._renderers.values():

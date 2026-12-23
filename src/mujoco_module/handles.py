@@ -892,6 +892,7 @@ class BaseHandle:
         mesh_dir = attrs.get("mesh_dir")
         spec = robots.load_file(self.mjcf, where, mesh_dir)
         chassis = bases.take_chassis(spec, attrs.get("chassis"), where)
+        self.chassis_body = self._prefix + chassis  # its name in the world model
         try:
             model = spec.compile()
         except ValueError as e:
