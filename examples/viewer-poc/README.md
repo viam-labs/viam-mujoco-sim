@@ -22,13 +22,14 @@ checkout's `run.sh` (`make run.sh` creates it). If the machine already has a
 a build that includes `viewer_camera`.
 
 Run every command below from the repository root. Take the address and an API
-key from the machine's CONNECT tab. Fill them in for each of the two terminals:
+key from the machine's CONNECT tab. Fill them in for each of the two terminals.
+`OUT` is where the JSON files go, and is created if missing:
 
 ```sh
-ADDRESS=<machine address>
-KEY_ID=<api key id>
-KEY=<api key>
-OUT=results/local   # where the JSON files go; created if missing
+ADDRESS="<machine address>"
+KEY_ID="<api key id>"
+KEY="<api key>"
+OUT=results/local
 ```
 
 ## Run 1: no viewer open
@@ -84,8 +85,11 @@ Each run writes, and prints, one JSON file:
 | `robot_cam` | `fps`: images completed per measured second, polled at up to 10 Hz with one request at a time (a reply that takes over 100 ms is followed at once by the next request), so 10 is the most. `latency_ms`: `median` and `p95` of the completed requests. `failed`: requests that returned no image. |
 | `real_time_factor_mean` | Mean of the world's `real_time_factor`, read once a second. |
 | `cpu_pct` | CPU time of `module` and `viam_server` as a percentage of one core, so it can pass 100. Null if the machine can't say. |
-| `timing` | The viewer's [`get_timing`](../../docs/models/viewer_camera.md#commands) for this run. |
+| `timing` | The viewer's [`get_timing`](../../docs/models/viewer_camera.md#commands) for this run, without `cpu_seconds` (totals since each process started; `cpu_pct` covers the run). |
 
 Compare `real_time_factor_mean` and `robot_cam` between the two files.
+
+If the last `get_timing` fails, `timing` and both `cpu_pct` values are null and the rest is still
+reported. The result is printed before the file is written.
 
 `--now` starts measuring at once instead of waiting for a reset.

@@ -1,7 +1,9 @@
 """examples/viewer-poc: the test config, and the arithmetic of measure.py."""
 
+import asyncio
 import importlib.util
 import json
+import sys
 
 import pytest
 from conftest import EXAMPLES
@@ -124,3 +126,62 @@ def test_next_send_recovers_after_one_slow_reply():
         times.append(sent)
     # the slot after the late send is timed from it
     assert times == pytest.approx([0.0, 0.1, 0.35, 0.45, 0.55])
+
+
+def test_summarize_timing_leaves_out_unknowns():
+    script = load_script()
+    timing = {
+        "stages": {},
+        "renderer": "classic",
+        "gl_renderer": 0,  # null, as the SDK decodes it
+        "cpu_seconds": {"module": 40.0, "viam_server": 0},
+    }
+    result = script.summarize(samples(script, timing=timing))
+    assert result["timing"] == {"stages": {}, "renderer": "classic", "gl_renderer": None}
+
+
+def test_swapped_key_arguments_are_not_echoed(monkeypatch, capsys, tmp_path):
+    script = load_script()
+    key, key_id = "not-a-real-secret", "00000000-0000-0000-0000-000000000000"
+    argv = ["measure.py", "machine.example", key, key_id, "--label", "x"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--out", str(tmp_path / "x.json")])
+    with pytest.raises(SystemExit) as exit_info:
+        asyncio.run(script.main())
+    assert exit_info.value.code != 0
+    printed = "".join(capsys.readouterr()) + str(exit_info.value)
+    assert "UUID" in printed
+    assert key not in printed and key_id not in printed
+
+
+def test_save_prints_even_when_the_write_fails(capsys, tmp_path):
+    script = load_script()
+    with pytest.raises(SystemExit) as exit_info:
+        script.save('{"label": "x"}', tmp_path)  # a directory
+    assert "could not write" in str(exit_info.value)
+    assert '{"label": "x"}' in capsys.readouterr().out
+
+
+def test_a_failed_final_get_timing_keeps_the_run():
+    script = load_script()
+
+    class World:
+        async def do_command(self, command, **kwargs):
+            return {"sim_time": 1.0, "real_time_factor": 0.9}
+
+    class Viewer:
+        async def do_command(self, command, **kwargs):
+            if not command["reset"]:
+                raise ConnectionError("gone")
+            return {"cpu_seconds": {"module": 10.0, "viam_server": 5.0}}
+
+    class Camera:
+        async def get_images(self, **kwargs):
+            return ["image"], None
+
+    run = asyncio.run(script.measure(World(), Viewer(), Camera(), "x", 1.2))
+    result = script.summarize(run)
+    assert result["robot_cam"]["fps"] > 0
+    assert result["robot_cam"]["latency_ms"]["median"] is not None
+    assert result["real_time_factor_mean"] == pytest.approx(0.9)
+    assert result["cpu_pct"] == {"module": None, "viam_server": None}
+    assert result["timing"] is None

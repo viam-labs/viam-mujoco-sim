@@ -14,6 +14,7 @@ import asyncio
 import json
 import math
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -67,6 +68,11 @@ def summarize(samples: Samples) -> dict[str, Any]:
             return None
         return (end - start) / samples.cpu_wall_s * 100
 
+    # cpu_pct covers cpu_seconds, which are totals since each process started
+    timing = {k: v for k, v in samples.timing.items() if k != "cpu_seconds"}
+    if timing.get("gl_renderer") == 0:  # null again
+        timing["gl_renderer"] = None
+
     return {
         "label": samples.label,
         "seconds": samples.seconds,
@@ -77,7 +83,7 @@ def summarize(samples: Samples) -> dict[str, Any]:
         },
         "real_time_factor_mean": sum(factors) / len(factors) if factors else None,
         "cpu_pct": {p: cpu_pct(p) for p in ("module", "viam_server")},
-        "timing": samples.timing,
+        "timing": timing or None,
     }
 
 
@@ -151,10 +157,23 @@ async def measure(
 
     # status starts a slot late: a reset empties real_time_factor's window, which reads 0
     await asyncio.gather(images(), poll(STATUS_HZ, seconds, start, status, first=1))
-    samples.timing, cpu_ended = await read_timing(viewer, reset=False)
-    samples.cpu_end = samples.timing["cpu_seconds"]
-    samples.cpu_wall_s = cpu_ended - cpu_started
+    try:
+        samples.timing, cpu_ended = await read_timing(viewer, reset=False)
+        samples.cpu_end = samples.timing["cpu_seconds"]
+        samples.cpu_wall_s = cpu_ended - cpu_started
+    except Exception as error:
+        print(f"final get_timing failed, so no CPU or timing for this run: {error!r}")
     return samples
+
+
+def save(result: str, out: Path) -> None:
+    """Prints the result before writing it, so that a failed write doesn't lose the run."""
+    print(result)
+    try:
+        out.write_text(result + "\n")
+    except OSError as error:
+        raise SystemExit(f"could not write {out}: {error}. The result is printed above")
+    print(f"written to {out}")
 
 
 async def main() -> None:
@@ -171,6 +190,11 @@ async def main() -> None:
     args = parser.parse_args()
     if not args.seconds > 0:
         parser.error("--seconds must be more than 0")
+    try:
+        uuid.UUID(args.api_key_id)
+    except ValueError:
+        # the SDK's own error echoes the value, which is the key if the two were swapped
+        parser.error("the api key id is not a UUID; the order is: address, key id, key")
     args.out.parent.mkdir(parents=True, exist_ok=True)  # fail before the run, not after
 
     robot = await RobotClient.at_address(
@@ -199,10 +223,7 @@ async def main() -> None:
         )
     finally:
         await robot.close()
-    result = json.dumps(summarize(samples), indent=2)
-    args.out.write_text(result + "\n")
-    print(result)
-    print(f"written to {args.out}")
+    save(json.dumps(summarize(samples), indent=2), args.out)
 
 
 if __name__ == "__main__":
