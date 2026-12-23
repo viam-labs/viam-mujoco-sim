@@ -81,8 +81,7 @@ class ViewerSession:
 
     def heartbeat(self, client_id: str) -> None:
         with self._locked():
-            if client_id in self._last_seen:
-                self._last_seen[client_id] = self._clock()
+            self._touch(client_id)
 
     def join(self, client_id: str, watch_only: bool = False) -> None:
         """Register a viewer. It drives only if it's alone, so a newcomer never takes a
@@ -95,6 +94,7 @@ class ViewerSession:
 
     def take_control(self, client_id: str) -> None:
         with self._locked():
+            self._touch(client_id)
             if client_id in self._last_seen and self._driver is None:
                 self._set_driver(client_id)
 
@@ -104,15 +104,16 @@ class ViewerSession:
 
     def set_view(self, client_id: str, seq: int, epoch: int, position: Vec3, target: Vec3) -> None:
         with self._locked():
+            self._touch(client_id)
             if client_id != self._driver or epoch != self._epoch or seq <= self._seq:
                 return
             self._position, self._target = _checked(position, target)
             self._seq = seq
-            self._last_seen[client_id] = self._clock()
 
     def follow(self, client_id: str, body: str | None, origin_of: OriginOf) -> None:
         """Start or stop following. The camera stays put; only the coordinates change."""
         with self._locked():
+            self._touch(client_id)
             if client_id != self._driver:
                 return
             if body is None:
@@ -126,6 +127,7 @@ class ViewerSession:
 
     def reset_view(self, client_id: str) -> None:
         with self._locked():
+            self._touch(client_id)
             if client_id != self._driver:
                 return
             self._position, self._target = self._start
@@ -173,6 +175,11 @@ class ViewerSession:
             yield
 
     # The methods below expect the lock to be held.
+
+    def _touch(self, client_id: str) -> None:
+        """Any command from a joined client shows it's still there, applied or not."""
+        if client_id in self._last_seen:
+            self._last_seen[client_id] = self._clock()
 
     def _drop(self, client_id: str) -> None:
         self._last_seen.pop(client_id, None)

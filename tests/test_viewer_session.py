@@ -184,3 +184,56 @@ def test_new_start_waits_for_the_next_reset(s):
     s.reset_view("a")
     view = s.state("a")["view"]
     assert (view["position"], view["target"]) == ((5.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+
+
+def _origin(_):
+    return (1.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        lambda s, c: s.follow(c, "box", _origin),
+        lambda s, c: s.reset_view(c),
+        lambda s, c: s.take_control(c),
+    ],
+    ids=["follow", "reset_view", "take_control"],
+)
+def test_any_command_from_a_driver_counts_as_contact(s, clock, command):
+    s.join("a")
+    clock.now += 9
+    command(s, "a")
+    clock.now += 9
+    assert s.state("a")["driving"]
+
+
+def test_taking_control_counts_as_contact(s, clock):
+    s.join("w", watch_only=True)
+    clock.now += 9
+    s.take_control("w")
+    clock.now += 9
+    assert s.state("w")["driving"]
+
+
+def test_ignored_set_view_keeps_its_sender_joined(s, clock):
+    s.join("a")
+    s.join("b")
+    clock.now += 9
+    s.set_view("b", 1, s.state("b")["view"]["epoch"], (1, 0, 1), T)  # a watcher
+    s.set_view("a", 1, -1, (1, 0, 1), T)  # a stale epoch
+    clock.now += 9
+    assert s.state("b")["joined"] and s.state("a")["driving"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        lambda s, c: s.follow(c, "box", _origin),
+        lambda s, c: s.reset_view(c),
+        lambda s, c: s.set_view(c, 1, 0, (1, 0, 1), T),
+    ],
+    ids=["follow", "reset_view", "set_view"],
+)
+def test_driver_only_calls_never_register_anyone(s, command):
+    command(s, "ghost")
+    assert not s.state("ghost")["joined"] and s.state("ghost")["viewers"] == 0
