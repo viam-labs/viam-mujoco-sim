@@ -92,7 +92,8 @@ With `follow` null, `position` and `target` are in the world. While following,
 they are offsets from the body's origin along world axes, so the camera moves
 with the body and the client sends nothing. The 1e6 m limit is on the world
 coordinates (offset plus the body's origin), so following a body and stopping
-never turns a legal view into one `set_view` refuses.
+never turns a legal view into one `set_view` refuses, unless the body itself
+goes beyond the limit (a prop in endless free fall, say). `reset_view` recovers.
 
 `epoch` goes up on every follow, unfollow, `reset_view`, loss of the followed
 body and change of driver. A `set_view` with an old epoch changes nothing and
