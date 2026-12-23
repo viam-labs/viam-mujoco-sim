@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from grpclib import GRPCError, Status
+from grpclib.exceptions import StreamTerminatedError
 from viam.components.camera import Camera
 from viam.components.generic import Generic
 from viam.robot.client import RobotClient
@@ -31,10 +33,15 @@ IMAGE_HZ = 10
 STATUS_HZ = 1
 RESET_POLL_S = 0.1
 TIMEOUT_S = 5.0  # a request that hangs counts as failed
+LOST_AFTER_TIMEOUTS = 3  # image requests timing out in a row
 
 LOST = (
     "lost the connection to the machine, so the run is incomplete and nothing was saved. "
     "Check that the machine is online, then run it again"
+)
+RESTARTED = (
+    "a process on the machine restarted during the run (its CPU time went backwards), "
+    "so nothing was saved. Run it again"
 )
 
 MISSING = {
@@ -94,6 +101,20 @@ def summarize(samples: Samples) -> dict[str, Any]:
     }
 
 
+def timed_out(error: Exception) -> bool:
+    if isinstance(error, GRPCError):
+        return error.status == Status.DEADLINE_EXCEEDED
+    return isinstance(error, TimeoutError)
+
+
+def connection_failed(error: Exception) -> bool:
+    """Whether a request failed for want of a connection, rather than being answered."""
+    if isinstance(error, GRPCError):
+        return error.status in (Status.UNAVAILABLE, Status.DEADLINE_EXCEEDED)
+    # OSError takes in TimeoutError, and what a closed socket raises
+    return isinstance(error, (OSError, StreamTerminatedError))
+
+
 def next_send(last_sent: float, now: float, period: float) -> float:
     """When to send the next request, given when the last one was sent and its reply arrived
     (now): a period after that send, or at once if that has passed. Nothing is made up later."""
@@ -135,15 +156,27 @@ async def measure(
     timing, cpu_started = await read_timing(viewer, reset=True)
     samples.cpu_start = timing["cpu_seconds"]
     start = time.monotonic()
+    timeouts = 0  # image requests, in a row
 
+    # A connection that drops and comes back would otherwise leave a low fps that reads as the
+    # viewer's doing, so these two end the run by raising.
     async def image() -> None:
+        nonlocal timeouts
         sent = time.monotonic()
         try:
             images, _ = await robot_cam.get_images(timeout=TIMEOUT_S)
         except Exception as error:
+            timeouts = timeouts + 1 if timed_out(error) else 0
+            # one slow image can be the camera's; several, or anything else, is the connection
+            if timeouts >= LOST_AFTER_TIMEOUTS or (
+                connection_failed(error) and not timed_out(error)
+            ):
+                raise
             images = []
             if not samples.failed:
                 print(f"image request failed (carrying on): {type(error).__name__}")
+        else:
+            timeouts = 0
         if images:
             samples.latencies_s.append(time.monotonic() - sent)
         else:
@@ -153,6 +186,8 @@ async def measure(
         try:
             reply = await world.do_command({"command": "status"}, timeout=TIMEOUT_S)
         except Exception as error:
+            if connection_failed(error):
+                raise
             print(f"status request failed (carrying on): {type(error).__name__}")
             return
         samples.real_time_factors.append(reply["real_time_factor"])
@@ -163,7 +198,15 @@ async def measure(
         samples.seconds = max(seconds, time.monotonic() - start)
 
     # status starts a slot late: a reset empties real_time_factor's window, which reads 0
-    await asyncio.gather(images(), poll(STATUS_HZ, seconds, start, status, first=1))
+    polls = [
+        asyncio.create_task(images()),
+        asyncio.create_task(poll(STATUS_HZ, seconds, start, status, first=1)),
+    ]
+    try:
+        await asyncio.gather(*polls)
+    finally:
+        for task in polls:  # when one gives up, stop the other at once
+            task.cancel()
     try:
         samples.timing, cpu_ended = await read_timing(viewer, reset=False)
         samples.cpu_end = samples.timing["cpu_seconds"]
@@ -172,6 +215,10 @@ async def measure(
         # if the machine is gone, this fails too and the run isn't kept
         await world.do_command({"command": "status"}, timeout=TIMEOUT_S)
         print(f"final get_timing failed, so no CPU or timing for this run: {type(error).__name__}")
+    for process, before in samples.cpu_start.items():
+        after = samples.cpu_end.get(process)
+        if before and after and after < before:  # 0 and None are unknown, as in summarize()
+            raise SystemExit(RESTARTED)
     return samples
 
 
@@ -254,8 +301,12 @@ async def main(saved: list[Path] | None = None) -> None:
                 args.label,
                 args.seconds,
             )
-        except Exception as error:  # by type only: its text can quote the address
-            raise SystemExit(f"{LOST} ({type(error).__name__})") from None
+        except Exception as error:  # by type and status only: its text can quote the address
+            kind = type(error).__name__
+            if isinstance(error, GRPCError):
+                kind += f" {error.status.name}"
+            what = LOST if connection_failed(error) else "the run failed, so nothing was saved"
+            raise SystemExit(f"{what} ({kind})") from None
         # before closing, which can fail and would lose the finished run
         save(json.dumps(summarize(samples), indent=2), args.out)
         if saved is not None:

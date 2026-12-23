@@ -7,13 +7,17 @@ import json
 import logging
 import os
 import signal
+import socket
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
 from conftest import EXAMPLES
 from google.protobuf.json_format import ParseDict
+from grpclib import GRPCError, Status
+from grpclib.exceptions import StreamTerminatedError
 from viam.robot import client as robot_client
 from viam.proto.app.robot import ComponentConfig, Frame
 from viam.utils import dict_to_struct
@@ -394,6 +398,260 @@ def test_ctrl_c_is_still_an_interrupt(monkeypatch, tmp_path):
     with pytest.raises(KeyboardInterrupt):
         script.run()
     assert not out.exists()
+
+
+def fails(kind, when, error):
+    """A machine whose requests of one kind fail on the calls numbered in `when`."""
+    count = []
+
+    async def world(command):
+        if command["command"] == kind:
+            count.append(command)
+            if len(count) in when:
+                raise error
+        return REPLY
+
+    return world
+
+
+SECONDS = {"image": 0.5, "status": 1.1}  # status is first polled a second in
+
+
+def ran(script, monkeypatch, tmp_path, world, seconds=0.5):
+    out = running(script, monkeypatch, tmp_path, world=world)
+    sys.argv += ["--seconds", str(seconds)]
+    script.run()
+    return out
+
+
+@pytest.mark.parametrize(
+    "kind,when,error",
+    [
+        ("image", [2], OSError("machine.example")),
+        ("image", [2], StreamTerminatedError("machine.example")),
+        ("image", [2], GRPCError(Status.UNAVAILABLE, "machine.example")),
+        ("image", [2, 3, 4], TimeoutError()),
+        ("status", [1], OSError("machine.example")),
+        ("status", [1], TimeoutError()),
+        ("status", [1], GRPCError(Status.DEADLINE_EXCEEDED, "machine.example")),
+    ],
+    ids=[
+        "os",
+        "stream",
+        "unavailable",
+        "images-time-out",
+        "status-os",
+        "status-timeout",
+        "deadline",
+    ],
+)
+def test_a_connection_failure_while_measuring_abandons_the_run(
+    kind, when, error, monkeypatch, capsys, caplog, tmp_path
+):
+    script = load_script()
+    with pytest.raises(SystemExit) as exit_info:
+        ran(script, monkeypatch, tmp_path, fails(kind, when, error), SECONDS[kind])
+    lost(exit_info, capsys, caplog, tmp_path / "x.json")
+
+
+@pytest.mark.parametrize(
+    "kind,when,error,failed",
+    [
+        ("image", [2], TimeoutError(), 1),
+        ("image", [1, 2, 4, 5], TimeoutError(), 4),  # never three in a row
+        ("image", [2, 3, 4], GRPCError(Status.UNKNOWN, "no frame"), 3),
+        ("status", [1], GRPCError(Status.UNKNOWN, "busy"), 0),
+    ],
+)
+def test_a_failed_request_on_a_live_machine_is_carried_on(
+    kind, when, error, failed, monkeypatch, tmp_path
+):
+    script = load_script()
+    out = ran(script, monkeypatch, tmp_path, fails(kind, when, error), SECONDS[kind])
+    assert json.loads(out.read_text())["robot_cam"]["failed"] == failed
+
+
+@pytest.mark.parametrize(
+    "world,named",
+    [
+        (
+            fails("get_timing", [1], GRPCError(Status.UNKNOWN, "at machine.example")),
+            "GRPCError UNKNOWN",
+        ),
+        (fails("get_timing", [1], ValueError("at machine.example")), "ValueError"),
+        (fails("none", [], None), "KeyError"),  # its reply is emptied below
+    ],
+    ids=["grpc", "other", "missing-key"],
+)
+def test_an_error_that_is_not_the_connection_is_not_called_one(
+    world, named, monkeypatch, capsys, tmp_path
+):
+    script = load_script()
+    if named == "KeyError":
+
+        async def world(command):
+            return {}
+
+    with pytest.raises(SystemExit) as exit_info:
+        ran(script, monkeypatch, tmp_path, world)
+    message = exit_info.value.code
+    assert "nothing was saved" in message and named in message
+    assert "lost the connection" not in message
+    assert "machine.example" not in message + "".join(capsys.readouterr())
+    assert not (tmp_path / "x.json").exists()
+
+
+@pytest.mark.parametrize(
+    "start,end,kept",
+    [
+        ((5.0, 5.0), (1.0, 9.0), False),
+        ((5.0, 5.0), (9.0, 1.0), False),
+        ((5.0, 0), (9.0, 1.0), True),  # 0 is null: unknown, not backwards
+        ((5.0, 5.0), (9.0, None), True),
+    ],
+)
+def test_cpu_time_going_backwards_is_a_restart(start, end, kept, monkeypatch, tmp_path):
+    script = load_script()
+
+    async def world(command):
+        values = start if command.get("reset") else end
+        return {**REPLY, "cpu_seconds": dict(zip(("module", "viam_server"), values))}
+
+    if kept:
+        assert ran(script, monkeypatch, tmp_path, world, 0.3).exists()
+    else:
+        with pytest.raises(SystemExit) as exit_info:
+            ran(script, monkeypatch, tmp_path, world, 0.3)
+        assert "restarted" in exit_info.value.code
+        assert not (tmp_path / "x.json").exists()
+
+
+# A real RPC server for measure.py's real RobotClient. On its fifth image it does `mode`.
+SERVER = """
+import asyncio, os, sys, time
+from viam.components.camera import Camera
+from viam.components.generic import Generic
+from viam.media.video import CameraMimeType, NamedImage
+from viam.proto.common import ResponseMetadata
+from viam.rpc.server import Server
+
+PORT, MODE = int(sys.argv[1]), sys.argv[2]
+calls = {"image": 0, "get_timing": 0}
+
+
+class World(Generic):
+    async def do_command(self, command, **kwargs):
+        return {"sim_time": time.time(), "real_time_factor": 0.9}
+
+
+class Cam(Camera):
+    async def get_images(self, **kwargs):
+        calls["image"] += 1
+        if calls["image"] == 5 and MODE == "restart":
+            os.execv(sys.executable, [sys.executable, __file__, str(PORT), "ok"])
+        if calls["image"] == 5 and MODE == "freeze":
+            time.sleep(1.5)
+        return [NamedImage("a", b"x", CameraMimeType.JPEG)], ResponseMetadata()
+
+    async def get_image(self, **kwargs): raise NotImplementedError
+    async def get_point_cloud(self, **kwargs): raise NotImplementedError
+    async def get_properties(self, **kwargs): raise NotImplementedError
+
+    async def do_command(self, command, **kwargs):
+        calls["get_timing"] += 1
+        cpu = 1.0 if MODE == "backwards" and calls["get_timing"] == 2 else 10.0 + calls["get_timing"]
+        return {"cpu_seconds": {"module": cpu, "viam_server": 5.0 + calls["get_timing"]}}
+
+
+
+async def main():
+    # in here: Server binds to the running loop
+    await Server([World("sim-world"), Cam("viewer"), Cam("robot-cam")]).serve("localhost", PORT)
+
+
+asyncio.run(main())
+"""
+
+# measure.py as run from the command line, but dialling without TLS or WebRTC
+CLIENT = """
+import importlib.util, sys
+from viam.robot.client import RobotClient
+from viam.rpc.dial import DialOptions
+
+real = RobotClient.at_address
+
+
+async def at_address(address, options):
+    options.dial_options = DialOptions(insecure=True, disable_webrtc=True)
+    return await real(address, options)
+
+
+RobotClient.at_address = at_address
+spec = importlib.util.spec_from_file_location("measure", sys.argv.pop(1))
+measure = importlib.util.module_from_spec(spec)
+sys.modules["measure"] = measure
+spec.loader.exec_module(measure)
+measure.TIMEOUT_S = 0.5
+measure.run()
+"""
+
+
+@pytest.mark.parametrize(
+    "mode,seconds,said",
+    [
+        ("ok", 1, None),
+        ("restart", 3, "lost the connection"),  # long enough for the server to be back
+        ("freeze", 3, "lost the connection"),  # status is first polled a second in
+        ("backwards", 1, "restarted"),
+    ],
+)
+def test_against_a_server(mode, seconds, said, tmp_path):
+    with socket.socket() as free:
+        free.bind(("localhost", 0))
+        port = free.getsockname()[1]
+    (tmp_path / "server.py").write_text(SERVER)
+    server = subprocess.Popen(
+        [sys.executable, str(tmp_path / "server.py"), str(port), mode],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while True:
+            with socket.socket() as probe:
+                if not probe.connect_ex(("localhost", port)):
+                    break
+            assert server.poll() is None and time.monotonic() < deadline, "the server didn't start"
+            time.sleep(0.05)
+        address, out = f"localhost:{port}", tmp_path / "x.json"
+        arguments_ = arguments([address, FAKE_ID, "fake-key"], out)
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                CLIENT,
+                str(POC / "measure.py"),
+                *arguments_,
+                "--seconds",
+                str(seconds),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.kill()
+        server.wait()
+    printed = done.stdout + done.stderr
+    assert address not in printed and "fake-key" not in printed
+    if said is None:
+        assert done.returncode == 0, printed
+        assert json.loads(out.read_text())["robot_cam"]["failed"] == 0
+    else:
+        assert done.returncode == 1, printed
+        assert said in done.stderr
+        assert not out.exists()
 
 
 def test_save_prints_even_when_the_write_fails(capsys, tmp_path):
