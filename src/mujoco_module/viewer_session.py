@@ -72,6 +72,7 @@ class ViewerSession:
         self._seq = 0
         self._last_seen: dict[str, float] = {}  # joined clients
         self._driver: str | None = None
+        self.last_azimuth: float = 0.0  # the renderer's: the heading to keep looking straight down
 
     def set_start(self, position: Vec3, target: Vec3) -> None:
         """Change where reset_view goes, leaving the current view alone."""
