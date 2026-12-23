@@ -285,14 +285,12 @@ class MujocoViewerCamera(Camera, EasyResource):
             cpu = cpu_seconds()
         except (OSError, subprocess.SubprocessError, ValueError):  # no ps, or one we can't read
             cpu = {"module": None, "viam_server": None}
-        assert sim.cfg is not None
-        # what draws the frames, which is classic when Filament was asked for but can't run
-        filament = sim.cfg.lighting.renderer == "filament" and sim._filament_off is None
         return {
             "stages": self._times.snapshot(reset),
             "cpu_seconds": cpu,
             "gl_renderer": self._times.gl_renderer,
-            "renderer": "filament" if filament else "classic",
+            # classic when Filament was asked for but can't run
+            "renderer": "filament" if sim.filament_drawing else "classic",
         }
 
 

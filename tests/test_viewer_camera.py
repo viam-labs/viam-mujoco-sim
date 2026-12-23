@@ -2,6 +2,7 @@
 
 import threading
 import time
+from dataclasses import replace
 from io import BytesIO
 
 import numpy as np
@@ -262,6 +263,14 @@ def test_get_timing_counts_and_resets(viewer):
     assert isinstance(stats["gl_renderer"], str) and stats["gl_renderer"]
     after = send(viewer, "get_timing")
     assert all(s["count"] == 0 for s in after["stages"].values())
+
+
+@pytest.mark.parametrize("off,renderer", [(None, "filament"), ("no device", "classic")])
+def test_get_timing_names_the_renderer_that_draws(viewer, running_sim, monkeypatch, off, renderer):
+    lights = replace(running_sim.cfg.lighting, renderer="filament")
+    monkeypatch.setattr(running_sim, "cfg", replace(running_sim.cfg, lighting=lights))
+    monkeypatch.setattr(running_sim, "_filament_off", off)
+    assert send(viewer, "get_timing")["renderer"] == renderer
 
 
 def test_get_timing_answers_without_ps(viewer, monkeypatch):

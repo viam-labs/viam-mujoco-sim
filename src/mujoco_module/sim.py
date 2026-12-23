@@ -1232,6 +1232,13 @@ class SimManager:
             self._renderers[(width, height)] = renderer
         return renderer
 
+    @property
+    def filament_drawing(self) -> bool:
+        """Whether Filament draws camera colour: the world asks for it and it
+        hasn't turned out that it can't run here (then classic draws)."""
+        cfg = self.cfg
+        return cfg is not None and cfg.lighting.renderer == "filament" and self._filament_off is None
+
     def _filament_renderer(self, model: mujoco.MjModel, lights: Any) -> filament.FilamentRenderer | None:
         """Filament for model, on the rendering thread; None renders classic: the
         world doesn't ask for Filament, or it can't run here (warned once)."""
