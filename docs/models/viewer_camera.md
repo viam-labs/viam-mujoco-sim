@@ -36,6 +36,9 @@ It has no `frame`: place it with `position` and `target`.
 | `position` | [x, y, z] | No | `[3, 3, 2]` | Where the camera starts, in meters, world axes, Z up. |
 | `target` | [x, y, z] | No | `[0, 0, 0.5]` | What it looks at first. Must differ from `position`. |
 
+A view, configured here or sent with `set_view`, needs `position` and `target`
+at least 1 mm apart, and no coordinate beyond 1e6 m from the world's origin.
+
 ## Commands
 
 Send each as `{"command": "<name>", ...}`. `client_id` is any non-empty string
@@ -87,7 +90,9 @@ changes when the module restarts, which forgets every client.
 
 With `follow` null, `position` and `target` are in the world. While following,
 they are offsets from the body's origin along world axes, so the camera moves
-with the body and the client sends nothing.
+with the body and the client sends nothing. The 1e6 m limit is on the world
+coordinates (offset plus the body's origin), so following a body and stopping
+never turns a legal view into one `set_view` refuses.
 
 `epoch` goes up on every follow, unfollow, `reset_view`, loss of the followed
 body and change of driver. A `set_view` with an old epoch changes nothing and

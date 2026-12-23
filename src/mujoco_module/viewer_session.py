@@ -19,6 +19,11 @@ OriginOf = Callable[[str], Vec3 | None]  # a body's world position; None if it's
 
 _SILENCE_LIMIT_S = 10.0
 _ZERO: Vec3 = (0.0, 0.0, 0.0)
+# What a view may be: far enough apart to have a direction, near enough to draw.
+_MIN_DISTANCE_M = 1e-3
+_MAX_COORDINATE_M = 1e6
+# Following a body and back rounds coordinates, by well under this at the limits.
+_ROUNDING_M = 1e-9
 
 
 @dataclass(frozen=True)
@@ -36,14 +41,22 @@ def _sub(a: Vec3, b: Vec3) -> Vec3:
     return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
 
 
-def _checked(position: Vec3, target: Vec3) -> tuple[Vec3, Vec3]:
-    """A camera needs finite numbers and somewhere to look."""
+def checked_view(position: Vec3, target: Vec3, origin: Vec3 = _ZERO) -> tuple[Vec3, Vec3]:
+    """A camera needs finite numbers and somewhere to look.
+
+    origin is what position and target are offsets from. The coordinate limit is on the
+    world position, so that following a body can't make a legal view illegal."""
     px, py, pz = (float(v) for v in position)
     tx, ty, tz = (float(v) for v in target)
     if not all(math.isfinite(v) for v in (px, py, pz, tx, ty, tz)):
         raise ValueError("position and target must be finite numbers")
     if (px, py, pz) == (tx, ty, tz):
         raise ValueError("position and target must differ")
+    if math.dist((px, py, pz), (tx, ty, tz)) < _MIN_DISTANCE_M - _ROUNDING_M:
+        raise ValueError("position and target must be at least 1 mm apart")
+    world = (*_add((px, py, pz), origin), *_add((tx, ty, tz), origin))
+    if any(abs(v) > _MAX_COORDINATE_M + _ROUNDING_M for v in world):
+        raise ValueError("position and target must be within 1e6 m of the world's origin")
     return (px, py, pz), (tx, ty, tz)
 
 
@@ -64,7 +77,7 @@ class ViewerSession:
     ) -> None:
         self._clock = clock
         self._lock = threading.Lock()
-        self._start = _checked(position, target)
+        self._start = checked_view(position, target)
         self._position, self._target = self._start
         self._follow: str | None = None
         self._origin: Vec3 = _ZERO  # the followed body's, as last seen
@@ -76,7 +89,7 @@ class ViewerSession:
 
     def set_start(self, position: Vec3, target: Vec3) -> None:
         """Change where reset_view goes, leaving the current view alone."""
-        start = _checked(position, target)
+        start = checked_view(position, target)
         with self._locked():
             self._start = start
 
@@ -112,7 +125,7 @@ class ViewerSession:
             self._touch(client_id)
             if client_id != self._driver or epoch != self._epoch or seq <= self._seq:
                 return
-            self._position, self._target = _checked(position, target)
+            self._position, self._target = checked_view(position, target, self._origin)
             self._seq = seq
 
     def follow(self, client_id: str, body: str | None, origin_of: OriginOf) -> None:

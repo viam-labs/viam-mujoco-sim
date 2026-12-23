@@ -301,3 +301,22 @@ def test_existing_cameras_keep_streaming(viewer):
     assert not [t.name for t in threads if t.is_alive()], "streams are stuck"
     assert errors == []
     assert len(counts) == 8
+
+
+@pytest.mark.parametrize(
+    "attrs,message",
+    [
+        ({"position": [0, 0, 0.5001]}, "at least 1 mm apart"),
+        ({"target": [0, 0, 2e6]}, "within 1e6 m"),
+    ],
+)
+def test_validate_rejects_extreme_views(attrs, message):
+    with pytest.raises(ValueError, match=f"v: .*{message}"):
+        MujocoViewerCamera.validate_config(config("v", {"world": "sim-world", **attrs}))
+
+
+def test_set_view_rejects_a_view_too_close_to_draw(viewer):
+    joined(viewer)
+    with pytest.raises(ValueError, match="at least 1 mm apart"):
+        send(viewer, "set_view", client_id="a", seq=1, epoch=1,
+             position=[0, 0, 1e-320], target=[0, 0, 0])

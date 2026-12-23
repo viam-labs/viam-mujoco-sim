@@ -40,7 +40,7 @@ from viam.utils import ValueTypes
 from .. import FAMILY, NAMESPACE
 from ..frame_strip import STRIP_PX, draw_strip
 from ..sim import Contribution, SimManager
-from ..viewer_session import ViewerSession
+from ..viewer_session import ViewerSession, checked_view
 from ..viewer_stats import StageTimes, cpu_seconds
 from .utils import get_attrs, validate_sim_component, vector3, whole_number
 
@@ -125,9 +125,10 @@ class MujocoViewerCamera(Camera, EasyResource):
             raise ValueError(f"{config.name}: fov_deg must be finite and between 0 and 180")
         vector3(config.name, attrs, "position")
         vector3(config.name, attrs, "target")
-        position, target = _start(attrs)
-        if position == target:
-            raise ValueError(f"{config.name}: position and target must differ")
+        try:
+            checked_view(*_start(attrs))
+        except ValueError as error:
+            raise ValueError(f"{config.name}: {error}") from None
         return validate_sim_component(config, needs_asset=False, world_frame_only=False)
 
     # Called once, from new(): viam-server rebuilds resources (close() then new()) on config changes.

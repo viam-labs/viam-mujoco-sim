@@ -281,3 +281,68 @@ def test_take_control_from_a_stranger_does_nothing(s):
     state = s.state("ghost")
     assert not state["joined"] and not state["driving"] and not state["driver_present"]
     assert state["viewers"] == 0 and state["view"]["epoch"] == 0
+
+
+@pytest.mark.parametrize(
+    "position,target,message",
+    [
+        ((0.0009, 0.0, 0.0), (0.0, 0.0, 0.0), "at least 1 mm apart"),
+        ((5e-324, 0.0, 0.0), (0.0, 0.0, 0.0), "at least 1 mm apart"),
+        ((1.1e6, 0.0, 0.0), T, "within 1e6 m"),
+        ((3.0, 3.0, 2.0), (0.0, -1.1e6, 0.0), "within 1e6 m"),
+        ((1e308, 0.0, 0.0), (-1e308, 0.0, 0.0), "within 1e6 m"),
+    ],
+    ids=["too-close", "denormal", "far-position", "far-target", "overflowing"],
+)
+def test_extreme_views_are_rejected_everywhere(s, position, target, message):
+    s.join("a")
+    with pytest.raises(ValueError, match=message):
+        s.set_view("a", 1, s.state("a")["view"]["epoch"], position, target)
+    with pytest.raises(ValueError, match=message):
+        s.set_start(position, target)
+    with pytest.raises(ValueError, match=message):
+        ViewerSession(position, target)
+    assert s.state("a")["view"]["position"] == P and s.state("a")["seq"] == 0
+
+
+def test_views_at_the_limits_are_accepted(s):
+    ViewerSession((0.001, 0.0, 0.0), (0.0, 0.0, 0.0))
+    ViewerSession((1e6, -1e6, 1e6), (-1e6, 1e6, -1e6))
+
+
+# rounding in the change of coordinates must not push a view at a limit over it
+@pytest.mark.parametrize(
+    "position,target",
+    [
+        ((0.001, 0.0, 1.0), (0.0, 0.0, 1.0)),
+        ((1e6, 1e6, 1e6), (1e6 - 0.001, 1e6, 1e6)),
+        ((-1e6, 0.0, 0.0), (0.0, 0.0, 0.0)),
+    ],
+    ids=["closest", "closest-and-furthest", "furthest"],
+)
+# x = 10 and 1000 round 1 mm down, the others round 1e6 up
+@pytest.mark.parametrize(
+    "origin", [(10.0, -7.0, 0.1), (1000.0, 0.3, 1e3), (-123.456, 1e5 / 3, -2.2)]
+)
+def test_a_legal_view_stays_legal_while_following(position, target, origin):
+    s = ViewerSession(position, target)
+    s.join("a")
+    s.follow("a", "box", lambda _: origin)
+    view = s.state("a")["view"]
+    # the offsets the client was given, sent straight back
+    s.set_view("a", 1, view["epoch"], view["position"], view["target"])
+    assert s.state("a")["seq"] == 1
+    s.follow("a", None, lambda _: origin)
+    view = s.state("a")["view"]
+    s.set_view("a", 2, view["epoch"], view["position"], view["target"])
+    assert s.state("a")["seq"] == 2
+
+
+def test_the_distance_limit_is_on_the_world_coordinates_while_following(s):
+    s.join("a")
+    s.follow("a", "box", lambda _: (100.0, 0.0, 0.0))
+    epoch = s.state("a")["view"]["epoch"]
+    with pytest.raises(ValueError, match="within 1e6 m"):
+        s.set_view("a", 1, epoch, (1e6 - 50, 0.0, 0.0), (0.0, 0.0, 0.0))
+    s.set_view("a", 1, epoch, (-1e6 - 50, 0.0, 0.0), (0.0, 0.0, 0.0))
+    assert s.state("a")["seq"] == 1
