@@ -1,10 +1,12 @@
 """examples/viewer-poc: the test config, and the arithmetic of measure.py."""
 
 import asyncio
+import gc
 import importlib.util
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import EXAMPLES
 from google.protobuf.json_format import ParseDict
+from viam.robot import client as robot_client
 from viam.proto.app.robot import ComponentConfig, Frame
 from viam.utils import dict_to_struct
 
@@ -172,9 +175,15 @@ def test_a_failed_connection_prints_no_argument(swapped, tmp_path):
     if swapped:
         address, key = key, address
     done = subprocess.run(
-        [sys.executable, str(POC / "measure.py"),
-         *arguments([address, FAKE_ID, key], tmp_path / "x.json")],
-        check=False, capture_output=True, text=True, timeout=120,
+        [
+            sys.executable,
+            str(POC / "measure.py"),
+            *arguments([address, FAKE_ID, key], tmp_path / "x.json"),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
         env={**os.environ, "RUST_LOG": "debug"},  # the script has to override it
     )
     assert done.returncode != 0
@@ -205,6 +214,7 @@ def test_a_connection_error_is_not_quoted(monkeypatch, capsys, tmp_path):
     with pytest.raises(SystemExit) as exit_info:
         asyncio.run(script.main())
     assert "could not connect" in str(exit_info.value)
+    assert "key is valid and is for this machine" in str(exit_info.value)
     # from None: the SDK's error would otherwise be printed with any traceback
     assert exit_info.value.__suppress_context__ and exit_info.value.__cause__ is None
     printed = "".join(capsys.readouterr()) + str(exit_info.value)
@@ -238,6 +248,152 @@ def test_a_failed_close_keeps_the_finished_run(monkeypatch, capsys, tmp_path):
     assert saved_at_close == [True]
     assert json.loads(out.read_text())["label"] == "run"
     assert "machine.example" not in "".join(capsys.readouterr())
+
+
+async def lose_the_connection():
+    """Runs the SDK's own connection check against a machine that has gone away. It gives up
+    by calling sys.exit() from its task."""
+
+    async def gone(*args, **kwargs):
+        raise ConnectionError("lost machine.example")
+
+    nothing = SimpleNamespace(reset=lambda: None)
+    client = SimpleNamespace(
+        _client=SimpleNamespace(ResourceNames=gone),
+        _connected=True,
+        _address="machine.example",
+        _options=SimpleNamespace(dial_options=None),
+        _sessions_client=nothing,
+        _close_channel=lambda: None,
+    )
+    await robot_client.RobotClient._check_connection(client, 0.01, 0.01)
+
+
+def running(script, monkeypatch, tmp_path, *, world, monitor=None, close=None, now=True):
+    """Makes script.run() ready against a fake machine."""
+
+    class Robot:
+        resource_names = tuple(SimpleNamespace(name=n, subtype="camera") for n in ADDED)
+
+        async def close(self):
+            if close:
+                await close()
+
+    class Viewer:
+        async def do_command(self, command, **kwargs):
+            return await world(command)
+
+        async def get_images(self, **kwargs):
+            await world({"command": "image"})
+            return ["image"], None
+
+    async def connect(address, options):
+        robot = Robot()
+        if monitor:
+            robot.monitor = asyncio.create_task(monitor())  # RobotClient keeps its task too
+        return robot
+
+    async def do_command(command, **kwargs):
+        return await world(command)
+
+    async def gone(*args, **kwargs):
+        raise ConnectionError("lost machine.example")
+
+    out = connecting(script, monkeypatch, tmp_path, connect)
+    if not now:
+        sys.argv.remove("--now")
+    sys.argv += ["--seconds", "0.3"]
+    monkeypatch.setattr(robot_client, "_dial_inner", gone)
+    monkeypatch.setattr(
+        script.Generic, "from_robot", lambda *args: SimpleNamespace(do_command=do_command)
+    )
+    monkeypatch.setattr(script.Camera, "from_robot", lambda *args: Viewer())
+    return out
+
+
+REPLY = {"sim_time": 1.0, "real_time_factor": 0.9, "cpu_seconds": {}}
+
+
+async def answers(command):
+    return REPLY
+
+
+def lost(exit_info, capsys, caplog, out):
+    """The run ended with the one message about a lost connection, and nothing saved."""
+    message = exit_info.value.code
+    assert isinstance(message, str)  # printed, and the exit code is 1
+    assert "lost the connection" in message and "run it again" in message
+    assert not out.exists()
+    gc.collect()  # asyncio reports an unretrieved task exception when the task is freed
+    assert "never retrieved" not in caplog.text
+    printed = "".join(capsys.readouterr()) + caplog.text + message
+    for secret in ("machine.example", "fake-key", FAKE_ID, "written to"):
+        assert secret not in printed
+
+
+@pytest.mark.parametrize("now", [False, True], ids=["waiting", "measuring"])
+def test_the_sdk_giving_up_on_the_connection(now, monkeypatch, capsys, caplog, tmp_path):
+    script = load_script()
+
+    async def hangs_after_start(command):
+        if command == {"command": "get_timing", "reset": True}:
+            return REPLY
+        await asyncio.sleep(60)
+
+    out = running(
+        script,
+        monkeypatch,
+        tmp_path,
+        world=hangs_after_start,
+        monitor=lose_the_connection,
+        now=now,
+    )
+    # as RobotClient.at_address does with the script's options.log_level
+    caplog.set_level(logging.CRITICAL + 1, logger=robot_client.LOGGER.name)
+    with pytest.raises(SystemExit) as exit_info:
+        script.run()
+    lost(exit_info, capsys, caplog, out)
+
+
+@pytest.mark.parametrize("now", [False, True], ids=["waiting", "measuring"])
+def test_a_request_failing_before_the_sdk_notices(now, monkeypatch, capsys, caplog, tmp_path):
+    script = load_script()
+    calls = []
+
+    async def dies(command):
+        calls.append(command)
+        if len(calls) > 2:
+            raise ConnectionError("lost machine.example")
+        return REPLY
+
+    out = running(script, monkeypatch, tmp_path, world=dies, now=now)
+    with pytest.raises(SystemExit) as exit_info:
+        script.run()
+    lost(exit_info, capsys, caplog, out)
+
+
+def test_giving_up_after_the_result_is_saved_is_a_success(monkeypatch, capsys, tmp_path):
+    script = load_script()
+
+    async def slow_close():
+        await asyncio.wait_for(lose_the_connection(), 30)
+
+    out = running(script, monkeypatch, tmp_path, world=answers, close=slow_close)
+    script.run()  # returns, so the exit code is 0
+    assert json.loads(out.read_text())["label"] == "x"
+
+
+def test_ctrl_c_is_still_an_interrupt(monkeypatch, tmp_path):
+    script = load_script()
+
+    async def interrupted(command):
+        signal.raise_signal(signal.SIGINT)
+        await asyncio.sleep(60)
+
+    out = running(script, monkeypatch, tmp_path, world=interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        script.run()
+    assert not out.exists()
 
 
 def test_save_prints_even_when_the_write_fails(capsys, tmp_path):

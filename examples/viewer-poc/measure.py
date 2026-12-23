@@ -32,6 +32,11 @@ STATUS_HZ = 1
 RESET_POLL_S = 0.1
 TIMEOUT_S = 5.0  # a request that hangs counts as failed
 
+LOST = (
+    "lost the connection to the machine, so the run is incomplete and nothing was saved. "
+    "Check that the machine is online, then run it again"
+)
+
 MISSING = {
     VIEWER: (
         'add a camera named "viewer" (model viam-labs:mujoco-sim:viewer_camera, attributes '
@@ -164,6 +169,8 @@ async def measure(
         samples.cpu_end = samples.timing["cpu_seconds"]
         samples.cpu_wall_s = cpu_ended - cpu_started
     except Exception as error:
+        # if the machine is gone, this fails too and the run isn't kept
+        await world.do_command({"command": "status"}, timeout=TIMEOUT_S)
         print(f"final get_timing failed, so no CPU or timing for this run: {type(error).__name__}")
     return samples
 
@@ -191,12 +198,20 @@ async def connect(address: str, api_key_id: str, api_key: str) -> RobotClient:
     except Exception:
         # from None: the SDK's error quotes the address, which is the key if they were swapped
         raise SystemExit(
-            "could not connect to the machine. Check that it is online, and the order of "
-            "the arguments: address, key id, key"
+            "could not connect to the machine. Check that it is online, that the key is valid "
+            "and is for this machine, and the order of the arguments: address, key id, key"
         ) from None
 
 
-async def main() -> None:
+def ignore_the_sdks_exit(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """Keeps asyncio from reporting the SystemExit that run() deals with a second time."""
+    if not isinstance(context.get("exception"), SystemExit):
+        loop.default_exception_handler(context)
+
+
+async def main(saved: list[Path] | None = None) -> None:
+    """Appends the output file to saved once the finished result is in it."""
+    asyncio.get_running_loop().set_exception_handler(ignore_the_sdks_exit)
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -227,19 +242,24 @@ async def main() -> None:
                     "examples/viewer-poc/husky-viewer.json has it"
                 )
         world = Generic.from_robot(robot, WORLD)
-        if not args.now:
-            print("waiting for a world reset: start mobile_pick.py now")
-            await wait_for_reset(world)
-        print(f"measuring for {args.seconds:g} s")
-        samples = await measure(
-            world,
-            Camera.from_robot(robot, VIEWER),
-            Camera.from_robot(robot, ROBOT_CAM),
-            args.label,
-            args.seconds,
-        )
+        try:
+            if not args.now:
+                print("waiting for a world reset: start mobile_pick.py now")
+                await wait_for_reset(world)
+            print(f"measuring for {args.seconds:g} s")
+            samples = await measure(
+                world,
+                Camera.from_robot(robot, VIEWER),
+                Camera.from_robot(robot, ROBOT_CAM),
+                args.label,
+                args.seconds,
+            )
+        except Exception as error:  # by type only: its text can quote the address
+            raise SystemExit(f"{LOST} ({type(error).__name__})") from None
         # before closing, which can fail and would lose the finished run
         save(json.dumps(summarize(samples), indent=2), args.out)
+        if saved is not None:
+            saved.append(args.out)
     finally:
         try:
             await robot.close()
@@ -247,5 +267,18 @@ async def main() -> None:
             print(f"closing the connection failed: {type(error).__name__}")
 
 
+def run() -> None:
+    saved: list[Path] = []
+    try:
+        asyncio.run(main(saved))
+    except SystemExit as exit_:
+        # The SDK calls sys.exit(), with no code, from its connection check when it can't
+        # reconnect. Left alone that ends the process successfully, saying nothing.
+        if exit_.code is not None:
+            raise
+        if not saved:
+            raise SystemExit(LOST) from None
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    run()

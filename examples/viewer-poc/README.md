@@ -132,7 +132,10 @@ Compare `real_time_factor_mean` and `robot_cam` between the two files. The delay
 figures are in the app's export (`with-viewers-app.json`), which the app's README
 describes.
 
-If the last `get_timing` fails, `timing` and both `cpu_pct` values are null and the rest is still
+If the connection to the machine is lost while `measure.py` waits for the reset or measures, it
+says so, writes no file and exits non-zero: run it again.
+
+If only the last `get_timing` fails, `timing` and both `cpu_pct` values are null and the rest is still
 reported. The result is printed before the file is written.
 
 `--now` starts measuring at once instead of waiting for a reset.
