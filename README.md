@@ -23,6 +23,7 @@ as well as on Linux. Cameras render offscreen with OpenGL: CGL on macOS, EGL
 | [`viam-labs:mujoco-sim:gantry`](docs/models/gantry.md) | `gantry` | An XYZ Cartesian gantry generated from its travel, planned by the motion service like an arm. |
 | [`viam-labs:mujoco-sim:rail`](docs/models/rail.md) | `gantry` | A one-axis floor rail an arm stands on and rides (a 7th axis), planned with the arm by the motion service. |
 | [`viam-labs:mujoco-sim:camera`](docs/models/camera.md) | `camera` | An RGB-D camera placed by its frame, on the world or an arm's or gantry's end effector. |
+| [`viam-labs:mujoco-sim:viewer_camera`](docs/models/viewer_camera.md) | `camera` | A movable view of the scene for the simulation viewer app: one viewer drives it, the others watch. |
 | [`viam-labs:mujoco-sim:base`](docs/models/base.md) | `base` | A Viam Rover, a Clearpath Husky, TIAGo++'s base, or your own MJCF or URDF base; ideal motion or driven through its wheels. |
 | [`viam-labs:mujoco-sim:lidar`](docs/models/lidar.md) | `camera` | A 2D or 3D LIDAR on the world, a base or an arm; point clouds only. |
 | [`viam-labs:mujoco-sim:movement_sensor`](docs/models/movement_sensor.md) | `movement_sensor` | Wheel odometry for a mujoco-sim base, with optional drift. |
