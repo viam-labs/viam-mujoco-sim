@@ -40,6 +40,10 @@ LOST = (
     "Check that the machine is online, then run it again"
 )
 RESTARTED = "the module restarted during the run, so nothing was saved. Run it again"
+UNCHECKED = (
+    "could not read the module's session at the end, so a restart can't be ruled out "
+    "and nothing was saved. Run it again"
+)
 
 MISSING = {
     VIEWER: (
@@ -58,6 +62,7 @@ class Samples:
     seconds: float = 0.0  # measured, from the first image request
     latencies_s: list[float] = field(default_factory=list)  # of completed images
     failed: int = 0  # image requests that didn't complete
+    status_failed: int = 0  # status requests that the machine answered with an error
     real_time_factors: list[float] = field(default_factory=list)
     cpu_start: dict[str, Any] = field(default_factory=dict)  # get_timing's cpu_seconds
     cpu_end: dict[str, Any] = field(default_factory=dict)
@@ -92,6 +97,7 @@ def summarize(samples: Samples) -> dict[str, Any]:
             "latency_ms": latency,
             "failed": samples.failed,
         },
+        "world_status": {"failed": samples.status_failed},
         "real_time_factor_mean": sum(factors) / len(factors) if factors else None,
         "cpu_pct": {p: cpu_pct(p) for p in ("module", "viam_server")},
         "timing": timing or None,
@@ -200,6 +206,7 @@ async def measure(
         except Exception as error:
             if connection_failed(error):
                 raise
+            samples.status_failed += 1
             print(f"status request failed (carrying on): {describe(error)}")
             return
         samples.real_time_factors.append(reply["real_time_factor"])
@@ -231,15 +238,13 @@ async def measure(
         await world.do_command({"command": "status"}, timeout=TIMEOUT_S)
         print(f"final get_timing failed, so no CPU or timing for this run: {describe(error)}")
     try:
-        if await read_session(viewer) != session:
-            raise SystemExit(RESTARTED)
+        session_at_end = await read_session(viewer)
     except Exception as error:
-        await world.do_command({"command": "status"}, timeout=TIMEOUT_S)
-        samples.timing, samples.cpu_end = {}, {}  # could be a new process's
-        print(
-            "final heartbeat failed, so a module restart can't be ruled out: no CPU or timing "
-            f"for this run: {describe(error)}"
-        )
+        if connection_failed(error):
+            raise
+        raise SystemExit(f"{UNCHECKED} ({describe(error)})") from None
+    if session_at_end != session:
+        raise SystemExit(RESTARTED)
     return samples
 
 

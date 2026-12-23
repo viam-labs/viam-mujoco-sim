@@ -68,6 +68,7 @@ def samples(script, **changes):
         "seconds": 60.0,
         "latencies_s": [0.020] * 600,
         "failed": 0,
+        "status_failed": 0,
         "real_time_factors": [0.9, 1.0] * 30,
         "cpu_start": {"module": 10.0, "viam_server": 5.0},
         "cpu_end": {"module": 40.0, "viam_server": 11.0},
@@ -84,6 +85,7 @@ def test_summarize():
     assert result["seconds"] == 60.0
     assert result["robot_cam"]["fps"] == pytest.approx(10.0)
     assert result["robot_cam"]["failed"] == 0
+    assert result["world_status"] == {"failed": 0}
     assert result["robot_cam"]["latency_ms"] == pytest.approx({"median": 20.0, "p95": 20.0})
     assert result["real_time_factor_mean"] == pytest.approx(0.95)
     assert result["cpu_pct"] == pytest.approx({"module": 50.0, "viam_server": 10.0})
@@ -459,20 +461,23 @@ def test_a_connection_failure_while_measuring_abandons_the_run(
 
 
 @pytest.mark.parametrize(
-    "kind,when,error,failed",
+    "kind,when,error,failed,status_failed",
     [
-        ("image", [2], TimeoutError(), 1),
-        ("image", [1, 2, 4], TimeoutError(), 3),  # never three in a row, nor the last
-        ("image", [2, 3, 4], GRPCError(Status.UNKNOWN, "no frame"), 3),
-        ("status", [1], GRPCError(Status.UNKNOWN, "busy"), 0),
+        ("image", [2], TimeoutError(), 1, 0),
+        ("image", [1, 2, 4], TimeoutError(), 3, 0),  # never three in a row, nor the last
+        ("image", [2, 3, 4], GRPCError(Status.UNKNOWN, "no frame"), 3, 0),
+        ("status", [1], GRPCError(Status.UNKNOWN, "busy"), 0, 1),
+        ("status", [1, 2], ValueError("busy"), 0, 2),
     ],
 )
 def test_a_failed_request_on_a_live_machine_is_carried_on(
-    kind, when, error, failed, monkeypatch, capsys, tmp_path
+    kind, when, error, failed, status_failed, monkeypatch, capsys, tmp_path
 ):
     script = load_script()
     out = ran(script, monkeypatch, tmp_path, fails(kind, when, error))
-    assert json.loads(out.read_text())["robot_cam"]["failed"] == failed
+    result = json.loads(out.read_text())
+    assert result["robot_cam"]["failed"] == failed
+    assert result["world_status"] == {"failed": status_failed}
     named = type(error).__name__
     if isinstance(error, GRPCError):
         named += f" {error.status.name}"
@@ -556,17 +561,48 @@ def test_a_new_module_process_rejects_the_run(changes, monkeypatch, tmp_path):
     assert not (tmp_path / "x.json").exists()
 
 
+@pytest.mark.parametrize(
+    "error,named",
+    [
+        (GRPCError(Status.UNKNOWN, "at machine.example"), "GRPCError UNKNOWN"),
+        (ValueError("at machine.example"), "ValueError"),
+    ],
+    ids=["grpc", "other"],
+)
+@pytest.mark.parametrize("final_timing", [None, ValueError("no")], ids=["timing", "no-timing"])
+def test_an_unreadable_final_session_rejects_the_run(
+    final_timing, error, named, monkeypatch, capsys, tmp_path
+):
+    script = load_script()
+    world = machine(final_heartbeat=error, final_timing=final_timing)
+    with pytest.raises(SystemExit) as exit_info:
+        ran(script, monkeypatch, tmp_path, world)
+    message = exit_info.value.code  # a string: printed, and the exit code is 1
+    assert "restart" in message and "nothing was saved" in message and named in message
+    assert "machine.example" not in message + "".join(capsys.readouterr())
+    assert not (tmp_path / "x.json").exists()
+
+
+def test_a_connection_lost_at_the_final_heartbeat_is_called_that(
+    monkeypatch, capsys, caplog, tmp_path
+):
+    script = load_script()
+    error = ConnectionError("lost machine.example")
+    with pytest.raises(SystemExit) as exit_info:
+        ran(script, monkeypatch, tmp_path, machine(final_heartbeat=error))
+    lost(exit_info, capsys, caplog, tmp_path / "x.json")
+
+
 def test_the_same_module_process_keeps_the_cpu_figures(monkeypatch, tmp_path):
     script = load_script()
     out = ran(script, monkeypatch, tmp_path, machine())
     assert json.loads(out.read_text())["cpu_pct"]["module"] > 0
 
 
-@pytest.mark.parametrize("failing", ["final_timing", "final_heartbeat"])
-def test_a_final_reading_that_fails_leaves_nulls(failing, monkeypatch, capsys, tmp_path):
+def test_a_failed_final_timing_leaves_nulls(monkeypatch, capsys, tmp_path):
     script = load_script()
     error = GRPCError(Status.UNKNOWN, "at machine.example")
-    out = ran(script, monkeypatch, tmp_path, machine(**{failing: error}))
+    out = ran(script, monkeypatch, tmp_path, machine(final_timing=error))
     result = json.loads(out.read_text())
     assert result["cpu_pct"] == {"module": None, "viam_server": None}
     assert result["timing"] is None

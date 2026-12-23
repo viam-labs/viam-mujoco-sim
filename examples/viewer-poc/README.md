@@ -124,8 +124,9 @@ Each run of `measure.py` writes, and prints, one JSON file:
 |---|---|
 | `label`, `seconds` | From `--label`; the measured time. |
 | `robot_cam` | `fps`: images completed per measured second, polled at up to 10 Hz with one request at a time (a reply that takes over 100 ms is followed at once by the next request), so 10 is the most. `latency_ms`: `median` and `p95` of the completed requests. `failed`: requests that returned no image. |
+| `world_status` | `failed`: `status` requests that the machine answered with an error, so `real_time_factor_mean` has that many fewer readings. |
 | `real_time_factor_mean` | Mean of the world's `real_time_factor`, read once a second. |
-| `cpu_pct` | CPU time of `module` and `viam_server` as a percentage of one core, so it can pass 100. Null if the machine can't say. |
+| `cpu_pct` | CPU time of `module` and `viam_server` as a percentage of one core, so it can pass 100. On Linux `ps` gives CPU time in whole seconds, so over 60 s each figure is only good to about 1.7 points. Null if the machine can't say. |
 | `timing` | The viewer's [`get_timing`](../../docs/models/viewer_camera.md#commands) for this run, without `cpu_seconds` (totals since each process started; `cpu_pct` covers the run). |
 
 Compare `real_time_factor_mean` and `robot_cam` between the two files. The delay
@@ -139,14 +140,15 @@ and exits non-zero, so run it again, if while it waits for the reset or measures
 - a `status` request times out, or three image requests in a row do, or the last one does;
 - the module restarts, as it also does when `viam-server` restarts (its `heartbeat` returns a new
   `session`);
+- the last `heartbeat` fails, so a restart can't be ruled out;
 - anything else it needs fails, such as the first `get_timing`. The message then names the type of
   error instead of saying the connection was lost.
 
 A single image that times out, or an image or `status` request that the machine answers with an
 error, doesn't end the run.
 
-If only the last `get_timing` or the `heartbeat` after it fails, `timing` and both `cpu_pct` values
-are null and the rest is still reported. Without that last `heartbeat`, a restart can't be ruled out
-for the rest either; `measure.py` prints a line saying so. The result is printed before the file is written.
+If only the last `get_timing` fails, and the `heartbeat` after it shows the same `session`, `timing`
+and both `cpu_pct` values are null and the rest is still reported. The result is printed before the
+file is written.
 
 `--now` starts measuring at once instead of waiting for a reset.
