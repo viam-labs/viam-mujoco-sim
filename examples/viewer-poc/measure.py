@@ -228,15 +228,15 @@ async def measure(
     finally:
         for task in polls:  # when one gives up, stop the other at once
             task.cancel()
+    timing_error = None
     try:
         timing, cpu_ended = await read_timing(viewer, reset=False)
         samples.cpu_end = timing["cpu_seconds"]
         samples.cpu_wall_s = cpu_ended - cpu_started
         samples.timing = timing
     except Exception as error:
-        # if the machine is gone, this fails too and the run isn't kept
-        await world.do_command({"command": "status"}, timeout=TIMEOUT_S)
-        print(f"final get_timing failed, so no CPU or timing for this run: {describe(error)}")
+        timing_error = describe(error)
+    # also what shows that the machine is still there after a failed get_timing
     try:
         session_at_end = await read_session(viewer)
     except Exception as error:
@@ -245,6 +245,8 @@ async def measure(
         raise SystemExit(f"{UNCHECKED} ({describe(error)})") from None
     if session_at_end != session:
         raise SystemExit(RESTARTED)
+    if timing_error:  # only said of a run that is kept
+        print(f"final get_timing failed, so no CPU or timing for this run: {timing_error}")
     return samples
 
 

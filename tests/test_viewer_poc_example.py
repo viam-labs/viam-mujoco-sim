@@ -593,6 +593,45 @@ def test_a_connection_lost_at_the_final_heartbeat_is_called_that(
     lost(exit_info, capsys, caplog, tmp_path / "x.json")
 
 
+def test_a_failed_final_timing_needs_only_the_session(monkeypatch, capsys, tmp_path):
+    script = load_script()
+    inner = machine(final_timing=TimeoutError())
+    failed = []
+
+    async def world(command):
+        # from the final get_timing on, the world answers status with an error
+        if command["command"] == "status" and failed:
+            raise GRPCError(Status.UNKNOWN, "busy")
+        try:
+            return await inner(command)
+        except TimeoutError:
+            failed.append(command)
+            raise
+
+    out = ran(script, monkeypatch, tmp_path, world)  # returns, so the exit code is 0
+    result = json.loads(out.read_text())
+    assert failed
+    assert result["timing"] is None
+    assert result["cpu_pct"] == {"module": None, "viam_server": None}
+    assert "final get_timing failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ConnectionError("lost machine.example"), TimeoutError()],
+    ids=["lost", "timeout"],
+)
+def test_a_connection_still_gone_after_the_final_timing_is_lost(
+    error, monkeypatch, capsys, caplog, tmp_path
+):
+    script = load_script()
+    world = machine(final_timing=error, final_heartbeat=error)
+    with pytest.raises(SystemExit) as exit_info:
+        ran(script, monkeypatch, tmp_path, world)
+    assert "final get_timing failed" not in capsys.readouterr().out  # nothing is kept
+    lost(exit_info, capsys, caplog, tmp_path / "x.json")
+
+
 def test_the_same_module_process_keeps_the_cpu_figures(monkeypatch, tmp_path):
     script = load_script()
     out = ran(script, monkeypatch, tmp_path, machine())
