@@ -81,14 +81,21 @@ def summarize(samples: Samples) -> dict[str, Any]:
     }
 
 
+def next_send(last_sent: float, now: float, period: float) -> float:
+    """When to send the next request, given when the last one was sent and its reply arrived
+    (now): a period after that send, or at once if that has passed. Nothing is made up later."""
+    return max(last_sent + period, now)
+
+
 async def poll(hz: int, seconds: float, start: float, request, first: int = 0) -> None:
-    """Awaits request() on a fixed schedule of hz slots from start, one at a time.
-    A reply that overruns its slot skips the slots it covered."""
-    slot = first
-    while slot < seconds * hz:
-        await asyncio.sleep(max(0.0, start + slot / hz - time.monotonic()))
+    """Awaits request() at up to hz a second, one at a time, from slot first until
+    seconds after start."""
+    send_at = start + first / hz
+    while send_at < start + seconds - 1e-6:  # the margin absorbs float error in the sum
+        await asyncio.sleep(max(0.0, send_at - time.monotonic()))
         await request()
-        slot = max(slot + 1, math.ceil((time.monotonic() - start) * hz))
+        # from the scheduled time, not the actual one, so that late wake-ups don't add up
+        send_at = next_send(send_at, time.monotonic(), 1 / hz)
 
 
 async def wait_for_reset(world: Generic) -> None:

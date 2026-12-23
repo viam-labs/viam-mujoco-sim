@@ -100,3 +100,27 @@ def test_summarize_nothing_completed():
     assert result["robot_cam"]["fps"] == 0.0
     assert result["robot_cam"]["latency_ms"] == {"median": None, "p95": None}
     assert result["real_time_factor_mean"] is None
+
+
+@pytest.mark.parametrize(
+    "now,expected",
+    [
+        (0.02, 10.1),  # early: wait for the slot
+        (0.1, 10.1),  # exactly on time
+        (0.105, 10.105),  # late: at once, no skipped slot
+        (0.35, 10.35),  # very late: still one request, not a burst
+    ],
+)
+def test_next_send(now, expected):
+    script = load_script()
+    assert script.next_send(10.0, 10.0 + now, 0.1) == pytest.approx(expected)
+
+
+def test_next_send_recovers_after_one_slow_reply():
+    script = load_script()
+    sent, times = 0.0, [0.0]
+    for latency in (0.02, 0.25, 0.02, 0.02):
+        sent = script.next_send(sent, sent + latency, 0.1)
+        times.append(sent)
+    # the slot after the late send is timed from it
+    assert times == pytest.approx([0.0, 0.1, 0.35, 0.45, 0.55])

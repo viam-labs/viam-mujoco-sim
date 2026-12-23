@@ -81,7 +81,7 @@ Each run writes, and prints, one JSON file:
 | Key | Value |
 |---|---|
 | `label`, `seconds` | From `--label`; the measured time. |
-| `robot_cam` | `fps`: images completed per measured second, polled at 10 Hz with one request at a time, so 10 is the most. `latency_ms`: `median` and `p95` of the completed requests. `failed`: requests that returned no image. |
+| `robot_cam` | `fps`: images completed per measured second, polled at up to 10 Hz with one request at a time (a reply that takes over 100 ms is followed at once by the next request), so 10 is the most. `latency_ms`: `median` and `p95` of the completed requests. `failed`: requests that returned no image. |
 | `real_time_factor_mean` | Mean of the world's `real_time_factor`, read once a second. |
 | `cpu_pct` | CPU time of `module` and `viam_server` as a percentage of one core, so it can pass 100. Null if the machine can't say. |
 | `timing` | The viewer's [`get_timing`](../../docs/models/viewer_camera.md#commands) for this run. |
