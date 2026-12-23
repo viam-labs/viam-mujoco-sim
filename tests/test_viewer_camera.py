@@ -257,7 +257,7 @@ def test_get_timing_counts_and_resets(viewer):
         image(viewer)
     stats = send(viewer, "get_timing", reset=True)
     assert {stage: s["count"] for stage, s in stats["stages"].items()} == {
-        "wait": 3, "render": 3, "encode": 3
+        "sim_wait": 3, "wait": 3, "render": 3, "encode": 3
     }
     assert isinstance(stats["gl_renderer"], str) and stats["gl_renderer"]
     after = send(viewer, "get_timing")

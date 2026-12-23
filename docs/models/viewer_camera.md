@@ -69,7 +69,7 @@ changes when the module restarts, which forgets every client.
 
 | Key | Value |
 |---|---|
-| `stages` | `wait` (until drawing starts: waiting for the sim thread, copying its state, waiting for the render thread), `render` and `encode` (JPEG), each with `count`, `median_ms` and `p95_ms`. |
+| `stages` | `sim_wait` (until the view is captured: waiting for the sim thread), `wait` (from then until drawing starts: copying the sim's state and waiting for the render thread), `render` and `encode` (JPEG), each with `count`, `median_ms` and `p95_ms`. A `set_view` that arrives during `sim_wait` is still in that frame, so unlike the others it isn't time a move spends after being picked up. |
 | `cpu_seconds` | CPU time used by `module` and `viam_server`; null where `ps` can't say. |
 | `gl_renderer` | OpenGL's `GL_RENDERER`; `llvmpipe` means rendering in software. Null until the first frame. |
 | `renderer` | `classic` or `filament`, whichever draws the frames. |

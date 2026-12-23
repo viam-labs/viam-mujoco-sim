@@ -8,7 +8,7 @@ from typing import Literal, get_args
 
 import numpy as np
 
-Stage = Literal["wait", "render", "encode"]
+Stage = Literal["sim_wait", "wait", "render", "encode"]
 
 # Bounds memory on a viewer left open for hours; the oldest samples drop out.
 _KEEP = 10_000

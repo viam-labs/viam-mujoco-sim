@@ -1397,23 +1397,29 @@ class SimManager:
         The view and the state come from one sim-thread step, so a followed
         body sits still in the picture. Threads as in render().
 
-        The "wait" time runs from this call until drawing starts: waiting for
-        the sim thread, the snapshot, and waiting for the render thread."""
+        "sim_wait" runs from this call until the snapshot begins on the sim
+        thread: a move that arrives in that time is still in this frame. "wait"
+        runs from there until drawing starts: the snapshot, and waiting for the
+        render thread."""
         entered = time.perf_counter()
 
-        def snapshot() -> tuple[mujoco.MjModel, mujoco.MjData, Any, Captured]:
+        def snapshot() -> tuple[mujoco.MjModel, mujoco.MjData, Any, Captured, float]:
+            begun = time.perf_counter()
             self.require_world()
             view = session.capture(self.origin_of)
-            return (*self._state_to_draw(), view)
+            return (*self._state_to_draw(), view, begun)
 
         def draw(
             model: mujoco.MjModel,
             data: mujoco.MjData,
             lights: Any,
             view: Captured,
+            begun: float,
         ) -> tuple[np.ndarray, int]:
             started = time.perf_counter()
-            times.add("wait", started - entered)
+            # both added here, so that a failed snapshot adds neither
+            times.add("sim_wait", begun - entered)
+            times.add("wait", started - begun)
             camera, session.last_azimuth = _free_camera(view, session.last_azimuth)
             rgb, _ = self._draw(model, data, lights, camera, width, height, None, None, fov_deg)
             times.add("render", time.perf_counter() - started)
