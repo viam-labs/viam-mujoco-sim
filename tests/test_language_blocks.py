@@ -3,6 +3,7 @@ scene config."""
 
 import asyncio
 import base64
+import contextlib
 import importlib.util
 import io
 import itertools
@@ -601,7 +602,9 @@ def test_a_hung_rpc_fails_the_seed_instead_of_the_whole_capture(tmp_path, monkey
 
     monkeypatch.setattr(expert.b, "RPC_S", 0.05, raising=False)
     cell = Hung()
-    asyncio.run(asyncio.wait_for(expert.run(cell, expert_args("--seeds", "0"), tmp_path, cell.clock), 10))
+    ends = pytest.raises(SystemExit) if hangs == "stop_capture" else contextlib.nullcontext()
+    with ends:
+        asyncio.run(asyncio.wait_for(expert.run(cell, expert_args("--seeds", "0"), tmp_path, cell.clock), 10))
     assert not (tmp_path / "episodes.jsonl").exists()
     assert "TimeoutError" in capsys.readouterr().out
     assert any(c[0] == "teleop_stop" for c in cell.log[2:])
@@ -687,6 +690,106 @@ def test_a_signal_still_stops_the_controller(tmp_path, monkeypatch, signals, sig
         run_main(evaluate, cell, tmp_path, monkeypatch, "--controller", "ctl", "--condition", "seen")
     assert controller.commands[-1][1]["command"] == "stop" and len(controller.sent("start")) == 1
     assert not list(tmp_path.glob("*.jsonl")) and cell.closed_robot and not signals
+
+
+class Broken(Cell):
+    """One cleanup call fails after the episode is under way: stop_capture every time, teleop_stop once. A signal
+    arrives mid-episode or during the first failing call."""
+
+    def __init__(self, broken, sig=None, during=False):
+        super().__init__()
+        self.broken, self.sig, self.during = broken, sig, during
+        self.failed = 0
+        self.tried = []  # cleanup calls, failed ones too
+
+    async def do_command(self, command, **kwargs):
+        moving = any(c[0] == "teleop_move" for c in self.log)
+        if "teleop_move" in command and self.sig and not self.during and not moving:
+            await super().do_command(command)
+            await deliver(self.sig)
+            return {}
+        verb = next((v for v in ("stop_capture", "teleop_stop") if v in command), None)
+        if verb and moving:
+            self.tried.append(verb)
+            if verb == self.broken and (verb == "stop_capture" or not self.failed):
+                if self.during and not self.failed:
+                    await deliver(self.sig)
+                self.failed += 1
+                raise RuntimeError(f"{verb} dropped")
+        return await super().do_command(command, **kwargs)
+
+
+WARNING = "CAPTURE MAY STILL BE ON"
+
+
+@pytest.mark.parametrize("during", [False, True], ids=["before the cleanup", "during the failing call"])
+@pytest.mark.parametrize("broken", ["stop_capture", "teleop_stop"])
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_failing_cleanup_does_not_lose_the_signal(tmp_path, monkeypatch, signals, capsys, sig, broken, during):
+    cell = Broken(broken, sig, during)
+    with pytest.raises(BaseException) as stopped:
+        run_main(expert, cell, tmp_path, monkeypatch, "--seeds", "0-3")
+    if sig == signal.SIGINT:
+        assert stopped.type is KeyboardInterrupt
+    else:
+        assert stopped.type is SystemExit and str(stopped.value) == f"stopped by {sig.name}"
+    assert [c[0] for c in cell.log].count("start_capture") == 1
+    # every step was still attempted
+    assert cell.tried == ["stop_capture"] * (3 if broken == "stop_capture" else 1) + ["teleop_stop"]
+    assert not (tmp_path / "episodes.jsonl").exists() and cell.closed_robot and not signals
+    out = capsys.readouterr()
+    assert (WARNING in out.out + out.err) is (broken == "stop_capture")
+
+
+@pytest.mark.parametrize("seeds", ["0", "0-1"])
+def test_a_run_whose_last_stop_capture_failed_warns_and_exits_non_zero(tmp_path, capsys, seeds):
+    cell = Broken("stop_capture")
+    with pytest.raises(SystemExit) as stopped:
+        run_expert(cell, tmp_path, "--seeds", seeds)
+    assert stopped.value.code not in (None, 0)
+    out = capsys.readouterr()
+    assert WARNING in out.out + out.err
+
+
+def test_a_stop_capture_that_gets_through_later_is_not_warned_about(tmp_path, capsys):
+    class Recovers(Broken):
+        async def do_command(self, command, **kwargs):
+            if self.failed == 3:  # back after all the tries of one stop
+                self.broken = None
+            return await super().do_command(command, **kwargs)
+
+    run_expert(Recovers("stop_capture"), tmp_path, "--seeds", "0-1")
+    assert [r["seed"] for r in lines(tmp_path / "episodes.jsonl")] == [1]
+    out = capsys.readouterr()
+    assert WARNING not in out.out + out.err
+
+
+@pytest.mark.parametrize("during", [False, True], ids=["before the stop", "during the failing stop"])
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_failing_controller_stop_does_not_lose_the_signal(tmp_path, monkeypatch, signals, capsys, sig, during):
+    class Unstoppable(FakeController):
+        async def do_command(self, command, **kwargs):
+            if command["command"] == "stop" and self.starts:
+                self.commands.append((self.cell.clock.time(), dict(command)))
+                if during:
+                    await deliver(sig)
+                raise RuntimeError("stop dropped")
+            return await super().do_command(command, **kwargs)
+
+    async def signalled(c):
+        await deliver(sig)
+
+    cell = Cell()
+    (colour,), _, _ = evaluate.episode_spec(10000, "seen", 1)
+    script = carry(colour) if during else [idle, signalled]
+    controller = cell.resources["ctl"] = Unstoppable(cell, script)
+    with pytest.raises(BaseException) as stopped:
+        run_main(evaluate, cell, tmp_path, monkeypatch, "--controller", "ctl", "--condition", "seen",
+                 "--blocks", "1")
+    assert stopped.type is (KeyboardInterrupt if sig == signal.SIGINT else SystemExit)
+    assert len(controller.sent("start")) == 1 and controller.commands[-1][1]["command"] == "stop"
+    assert not list(tmp_path.glob("*.jsonl")) and cell.closed_robot and not signals
+    assert "CONTROLLER MAY STILL BE DRIVING" in capsys.readouterr().out
 
 
 def test_a_hangup_ignored_by_nohup_stays_ignored(tmp_path, monkeypatch, signals):

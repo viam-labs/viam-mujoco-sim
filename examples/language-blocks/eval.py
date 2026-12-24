@@ -75,6 +75,16 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
         named = next(c for c in b.COLOURS if b.task_text((c,)) == first)
         block = b.layout(seed)[named][:2]
     running_at = None
+    script = asyncio.current_task()
+
+    async def stop_controller() -> None:
+        try:
+            await b.bounded(controller.do_command({"command": "stop"}))
+        except Exception as e:  # still running: what happens next isn't this seed's outcome
+            why = f"stop failed: {b.scrub(e, args)}"
+            row["error"] = row["error"] or why
+            if script.cancelling():  # no row will say so
+                print(f"{why}. THE CONTROLLER MAY STILL BE DRIVING", flush=True)
 
     async def watch() -> bool:
         nonlocal tool
@@ -158,10 +168,7 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
     finally:
         if running_at is not None:
             row["seconds"] = round(clock.monotonic() - running_at, 1)
-        try:
-            await b.finish(b.bounded(controller.do_command({"command": "stop"})))
-        except Exception as e:  # still running: what happens next isn't this seed's outcome
-            row["error"] = row["error"] or f"stop failed: {b.scrub(e, args)}"
+        await b.finish(stop_controller())
     if not row["error"]:
         try:  # the final bin is what counts: a block seen falling in can still bounce out
             for _ in range(round(REST_S / POLL_S)):
@@ -212,7 +219,9 @@ async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) ->
               "measure a retrained model", flush=True)
     wins = errors = in_a_row = 0
     for n, seed in enumerate(todo, 1):
+        b.stop_if_cancelled()
         row = await episode(robot, args.controller, seed, args.condition, args.blocks, args.self_driven, clock, args)
+        b.stop_if_cancelled()
         b.append_row(out, row)
         wins, errors = wins + row["success"], errors + bool(row["error"])
         print(f"seed {seed}: {'ok' if row['success'] else 'FAIL'} {row['ended']} {row['correct']}/{row['blocks']} "

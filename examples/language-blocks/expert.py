@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import io
 import sys
 import traceback
@@ -78,20 +79,36 @@ def resize_with_pad(arr: np.ndarray, height: int, width: int) -> np.ndarray:
     return out
 
 
-async def stop_capture(sensor, clock: b.Clock) -> None:
-    """Tried again on a failure: capture left on records until something else stops it."""
+CAPTURE_WARNING = "CAPTURE MAY STILL BE ON: stop it by running this again once the machine answers"
 
-    async def tries() -> None:
-        for left in (2, 1, 0):
-            try:
-                await b.bounded(sensor.do_command({"stop_capture": True}))
-                return
-            except Exception:
-                if not left:
-                    raise
-                await clock.sleep(1.0)
 
-    await b.finish(tries())
+class Capture:
+    """capture-control, remembering whether capture may have been left on."""
+
+    def __init__(self, robot, clock: b.Clock) -> None:
+        self.sensor, self.clock = Sensor.from_robot(robot, "capture-control"), clock
+        self.may_be_on = False
+
+    async def start(self, tags: list[str]) -> None:
+        self.may_be_on = True
+        await b.bounded(self.sensor.do_command({"start_capture": True, "frequency_hz": FPS, "tags": tags}))
+
+    async def stop(self) -> None:
+        """Tried again on a failure: capture left on records until something else stops it."""
+
+        async def tries() -> None:
+            self.may_be_on = True  # until one gets through
+            for left in (2, 1, 0):
+                try:
+                    await b.bounded(self.sensor.do_command({"stop_capture": True}))
+                    self.may_be_on = False
+                    return
+                except Exception:
+                    if not left:
+                        raise
+                    await self.clock.sleep(1.0)
+
+        await b.finish(tries())
 
 
 async def start_probe(robot, name: str):
@@ -139,13 +156,13 @@ async def probe_sample(ask, args, goal: str, t: float, label: str, samples: list
                     "match": said.strip().rstrip(".").lower() == label})
 
 
-async def episode(robot, args, seed: int, order: b.Order, capture: bool, clock: b.Clock, ask=None) -> dict:
+async def episode(robot, args, seed: int, order: b.Order, capture: bool, control: Capture, clock: b.Clock,
+                  ask=None) -> dict:
     world = Generic.from_robot(robot, "sim-world")
     gripper = Gripper.from_robot(robot, "pick-gripper")
     motion = MotionClient.from_robot(robot, "builtin")
-    sensor = Sensor.from_robot(robot, "capture-control")
 
-    await stop_capture(sensor, clock)  # left on by a run that was killed
+    await control.stop()  # left on by a run that was killed
     await b.bounded(motion.do_command({"teleop_stop": True}))  # a pipeline left by a stopped run
     home = await b.bounded(b.reset_scene(world, gripper, motion, seed, clock))
     track, spans = b.plan(order, seed, (home.x, home.y, home.z))
@@ -163,8 +180,7 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, clock: 
         await b.bounded(motion.do_command({"teleop_start": json_format.MessageToJson(req)}))
         start = clock.time()
         if capture:
-            await b.bounded(sensor.do_command({"start_capture": True, "frequency_hz": FPS,
-                                               "tags": [f"cmd:{task}", f"seed:{seed}", tag]}))
+            await control.start([f"cmd:{task}", f"seed:{seed}", tag])
         due = clock.monotonic()
         for tick in range(last + 1 + TAIL_TICKS):
             (x, y, z), yaw, wanted = track.sample(tick / FPS)
@@ -192,7 +208,7 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, clock: 
     finally:
         try:
             if capture:
-                await stop_capture(sensor, clock)
+                await control.stop()
             stop = clock.time()
         finally:
             await b.finish(b.bounded(motion.do_command({"teleop_stop": True})))
@@ -254,15 +270,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) -> None:
+    control = Capture(robot, clock)
+    try:
+        await run_seeds(robot, args, out_dir, control, clock)
+    finally:  # however the run ends
+        if control.may_be_on:
+            print(CAPTURE_WARNING, file=sys.stderr, flush=True)
+    if control.may_be_on:
+        sys.exit(1)
+
+
+async def run_seeds(robot, args: argparse.Namespace, out_dir: Path, control: Capture, clock: b.Clock) -> None:
     capture = not (args.no_capture or args.probe)
     out = out_dir / ("probe.jsonl" if args.probe else "ceiling.jsonl" if args.no_capture else "episodes.jsonl")
     orders = b.orders_for(args.condition, args.blocks)
-    sensor = Sensor.from_robot(robot, "capture-control")
-    await stop_capture(sensor, clock)  # whatever the flags: a killed run can have left it on
+    await control.stop()  # whatever the flags: a killed run can have left it on
     ask = await start_probe(robot, args.probe) if args.probe else None
     wins = n = failures = 0
     failed: list[int] = []
     for seed in b.seeds(args.seeds):
+        b.stop_if_cancelled()
         order = b.order_for(seed, orders)
         rows = b.read_rows(out)
         if capture:
@@ -282,18 +309,18 @@ async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) ->
             print(f"seed {seed}: already measured, skipped", flush=True)  # a failure too: no second chances
             continue
         try:
-            row = await episode(robot, args, seed, order, capture, clock, ask)
+            row = await episode(robot, args, seed, order, capture, control, clock, ask)
         except Exception as e:
             why, failures = b.scrub(e, args), failures + 1
             failed.append(seed)
             print(f"seed {seed}: ERROR, not recorded: {why}", flush=True)
+            b.stop_if_cancelled()
             if failures < b.FAILURES_IN_A_ROW:
                 continue
-            try:
-                await stop_capture(sensor, clock)
-            except Exception:
-                why += ". CAPTURE MAY STILL BE ON: stop it by running this again once the machine answers"
+            with contextlib.suppress(Exception):  # run() warns if it stays on
+                await control.stop()
             sys.exit(f"stopped: {failures} seeds in a row failed. Fix it and run the same command again. Last: {why}")
+        b.stop_if_cancelled()
         failures = 0
         b.append_row(out, row)
         wins, n = wins + row["success"], n + 1

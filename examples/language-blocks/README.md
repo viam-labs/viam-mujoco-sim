@@ -197,6 +197,7 @@ The controller, with cameras in training order:
 
 `squeeze` closes the gripper 10 points further than a command below 90 asks, and every policy needs it, the same
 value: the trained action is the next measured opening, so "closed" on a block is the 55 the block leaves the jaws
-at, and sent back as it is the block slips out. Keep `open_value` and `closed_value`: they also scale the state.
+at, and sent back as it is the block slips out. With squeeze 10, commands from about 56 to 66 no longer release a
+held block. Keep `open_value` and `closed_value`: they also scale the state.
 
 `language-pi05` and `language-pi05-para` are the same with their own names, policies and models.

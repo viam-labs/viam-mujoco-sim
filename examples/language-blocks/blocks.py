@@ -317,13 +317,23 @@ async def bounded(call):
 
 
 async def finish(call):
-    """A cleanup call, run to the end even if the script is cancelled while it is in flight."""
+    """A cleanup call, run to the end even if the script is cancelled while it is in flight. The cancel is what
+    comes out then, whether or not the call worked."""
     task = asyncio.ensure_future(call)
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        await task
+        await asyncio.wait([task])
+        if not task.cancelled():
+            task.exception()  # seen, so asyncio doesn't report it as lost
         raise
+
+
+def stop_if_cancelled() -> None:
+    """A cleanup call that fails raises its own error in place of the cancel (a signal or Ctrl-C) it was
+    cleaning up for, so ask the task before starting anything more."""
+    if asyncio.current_task().cancelling():
+        raise asyncio.CancelledError
 
 
 def cancel_on_signals() -> list[str]:
