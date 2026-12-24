@@ -2,6 +2,7 @@
 scene config."""
 
 import importlib.util
+import itertools
 import json
 import math
 import sys
@@ -12,7 +13,6 @@ from conftest import example_path
 from test_parcel_sort import MODELS, component
 
 from mujoco_module.models.camera import MujocoCamera
-import itertools
 
 CELL_MODELS = {**MODELS, "viam-labs:mujoco-sim:camera": MujocoCamera}
 HOME = (-134.0, 492.0, 332.0)  # about the UR5e's tool point at its own home
@@ -55,13 +55,14 @@ def test_task_text():
 
 
 def test_layouts_are_apart_clear_of_the_bin_reachable_and_repeatable():
+    assert blocks.MIN_GAP_MM >= 100  # closer, the closing jaws shove a neighbour
     bx, by = blocks.BIN_MM
     for seed in range(200):
         layout = blocks.layout(seed)
         assert layout == blocks.layout(seed) and set(layout) == set(blocks.COLOURS)
         points = [(x, y) for x, y, _ in layout.values()]
         for i, a in enumerate(points):
-            assert all(math.dist(a, b) >= 90 for b in points[i + 1:])
+            assert all(math.dist(a, b) >= max(90, blocks.MIN_GAP_MM) for b in points[i + 1:])
         for x, y, yaw in layout.values():
             assert -45 <= yaw <= 45
             # a turned 50 mm cube reaches 36 mm from its centre
@@ -231,19 +232,19 @@ def test_seeds_vary_the_approach_height_and_the_path():
 # -- scoring --------------------------------------------------------------------------
 
 
-def on_table(colour):
+def on_table():
     return [0.45, -0.1, 0.03]
 
 
-def in_bin(colour):
+def in_bin():
     return [blocks.BIN_MM[0] / 1000, blocks.BIN_MM[1] / 1000, 0.035]
 
 
 def test_binned_is_inside_the_bin():
     x, y = (v / 1000 for v in blocks.BIN_MM)
-    positions = {"red": in_bin("red"), "green": [x, y, 0.13], "blue": [x, y - 0.15, 0.03]}
+    positions = {"red": in_bin(), "green": [x, y, 0.13], "blue": [x, y - 0.15, 0.03]}
     assert blocks.binned(positions) == {"red"}  # green is still held over it, blue is beside it
-    assert blocks.binned({"red": [x + 0.1, y - 0.1, 0.085], "green": on_table("green")}) == {"red"}  # stacked
+    assert blocks.binned({"red": [x + 0.1, y - 0.1, 0.085], "green": on_table()}) == {"red"}  # stacked
 
 
 def score(order, *updates):
@@ -264,6 +265,9 @@ def test_order_score():
     assert score(order, ["red", "blue"]) == (False, 0)  # both at once: no order to credit
     assert score(order, ["red"], ["red", "blue"], ["red"]) == (False, 2)  # one came out again
     assert score(order, ["red"], [], ["red"], ["red", "blue"]) == (True, 2)  # a bounce isn't a new block
+    # blue went in while red was out, so red going back makes the final placement blue then red
+    assert score(order, ["red"], [], ["blue"]) == (False, 1)
+    assert score(order, ["red"], [], ["blue"], ["blue", "red"]) == (False, 1)
 
 
 # -- wordings -------------------------------------------------------------------------

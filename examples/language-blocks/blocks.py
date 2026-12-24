@@ -43,6 +43,8 @@ RELEASE_Z_MM = BIN_RIM_MM + 40.0  # the block's underside just over the rim
 # where in the bin each block of a task goes, so none lands on another
 SLOTS_MM = ((-55.0, -55.0), (55.0, -55.0), (0.0, 55.0))
 SWERVE_MM = 40.0  # how far a carry's midpoint strays from the straight line
+# at this speed a sampled track peaks at 57 of the arm's 60 deg/s (seed 86, joint index 5, passing the base):
+# little room to raise it
 SPEED_MM_S = 150.0
 DOWN_MM_S = 100.0  # the last stretch to a grasp or a release
 YAW_DEG_S = 45.0
@@ -216,8 +218,9 @@ class OrderScore:
         self._binned = set(binned)
         if not new or self._failed:
             return
-        # two at once have no order to credit, so they are a mistake too
-        if new == set(self.order[self.correct:self.correct + 1]):
+        # two at once have no order to credit, so they are a mistake too; so is a block that goes in while an
+        # earlier one is out, which would end up under the order's reverse once that one is put back
+        if new == set(self.order[self.correct:self.correct + 1]) and set(self.order[:self.correct]) <= binned:
             self.correct += 1
         else:
             self._failed = True
