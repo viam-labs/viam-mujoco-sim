@@ -1,11 +1,18 @@
+import asyncio
+import json
+
 import mujoco
 import numpy as np
 import pytest
+from conftest import example_path
+from grpclib import Status
+from viam.errors import ViamGRPCError
 from viam.proto.app.robot import ComponentConfig
 from viam.utils import dict_to_struct
 
 from mujoco_module.handles import ArmHandle, GripperHandle
 from mujoco_module.models.gripper import MujocoGripper
+from mujoco_module.sim import WorldConfig
 
 
 @pytest.fixture
@@ -640,3 +647,80 @@ def test_force_and_suction_grippers_do_not_support_percent_open(sim, cell, posit
             with pytest.raises(Exception) as error:
                 asyncio.run(call)
             assert error.value.grpc_code == Status.UNIMPLEMENTED
+
+
+def on_this_thread(monkeypatch):
+    """Run the model's sim calls inline, for a `sim` that only the test thread may drive."""
+    async def inline(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr("mujoco_module.models.gripper.asyncio.to_thread", inline)
+
+
+@pytest.mark.parametrize("squeeze, holds", [(None, False), (10.0, True)])
+def test_squeeze_keeps_a_block_commanded_at_slightly_looser_than_its_held_reading(sim, monkeypatch, squeeze, holds):
+    # what a trained policy sends: the next measured opening, which is what the block holds the jaws at
+    on_this_thread(monkeypatch)
+    cfg = json.loads(example_path("language-blocks.json").read_text())
+    sim.configure_world(WorldConfig.from_attrs({"props": [cfg["components"][0]["attributes"]["props"][0]]}))
+    arm = ArmHandle(sim, "ur", {"asset": "ur5e"})
+    gripper = MujocoGripper("g")
+    gripper._handle = GripperHandle(sim, "g", "ur", {"asset": "robotiq_2f85"})
+
+    def do(command):
+        reply = asyncio.run(gripper.do_command(command))
+        sim.advance(1.0)
+        return reply
+
+    do({"set": 100.0})
+    pinch = sim.data.site("g/pinch").xpos.copy()
+    sim.set_prop_pose("red-block", list(pinch), [1, 0, 0, 0])
+    gravity = sim.model.opt.gravity.copy()
+    sim.model.opt.gravity[:] = 0  # weightless while the jaws close
+    asyncio.run(gripper.grab())
+    sim.advance(1.0)
+    sim.model.opt.gravity[:] = gravity
+    sim.advance(0.5)
+    held = do({"get": True})["position"]
+    assert 50 < held < 60  # a 50 mm block stops the jaws here
+
+    do({"set": held + 3} if squeeze is None else {"set": held + 3, "squeeze": squeeze})
+    joints = list(arm.get_joint_positions())
+    for turn in (0.5, -0.5, 0.0):
+        arm.set_joint_targets([joints[0] + turn, *joints[1:]])
+        sim.advance(2.0)
+    block = np.asarray(sim.get_prop_pose("red-block")["position"])
+    assert bool(np.linalg.norm(block - sim.data.site("g/pinch").xpos) < 0.02) is holds
+
+
+def test_squeeze_closes_further_only_below_its_threshold(sim, position_arm, monkeypatch):
+    on_this_thread(monkeypatch)
+    position_arm()
+    gripper = MujocoGripper("g")
+    gripper._handle = GripperHandle(sim, "g", "arm", {})
+
+    def set_to(percent, **more):
+        return asyncio.run(gripper.do_command({"set": percent, **more}))["position"]
+
+    assert set_to(55.0) == 55.0  # no squeeze: as before
+    assert set_to(55.0, squeeze=10) == 45.0
+    assert set_to(89.9, squeeze=10) == pytest.approx(79.9)
+    for untouched in (90.0, 99.0, 100.0, 150.0):  # open commands
+        assert set_to(untouched, squeeze=10) == min(untouched, 100.0)
+    assert set_to(4.0, squeeze=10) == 0.0  # clamped
+    assert set_to(-5.0, squeeze=10) == 0.0
+    sim.advance(0.5)
+    assert gripper._handle.jaw() == pytest.approx(gripper._handle.closed_q, abs=1e-3)
+
+
+@pytest.mark.parametrize("bad", [-1.0, 101.0, float("nan"), float("inf"), "10", True, None])
+def test_a_bad_squeeze_is_refused_and_moves_nothing(sim, position_arm, monkeypatch, bad):
+    on_this_thread(monkeypatch)
+    position_arm()
+    gripper = MujocoGripper("g")
+    gripper._handle = GripperHandle(sim, "g", "arm", {})
+    ctrl = gripper._handle._ctrl
+    with pytest.raises(ViamGRPCError, match="squeeze") as error:
+        asyncio.run(gripper.do_command({"set": 0.0, "squeeze": bad}))
+    assert error.value.grpc_code == Status.INVALID_ARGUMENT
+    assert gripper._handle._ctrl == ctrl

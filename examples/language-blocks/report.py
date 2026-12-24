@@ -66,7 +66,8 @@ def report(rows: list[dict]) -> str:
     conditions = sorted({k[0] for k in trials})
     runs = sorted({k[1] for k in trials})
     header = ("condition", "blocks", "run", "success", "rate (95% CI)", "blocks placed", "controller errors",
-              "not steered", "sequential regime", "starved ticks per run", "errors")
+              "not steered", "wrong block before steering", "bounced out", "sequential regime",
+              "starved ticks per run", "errors")
     success = [f"| {' | '.join(header)} |", "|---" * len(header) + "|"]
     paired = ["| condition | blocks | runs | pairs | first only | second only | McNemar p |",
               "|---|---|---|---|---|---|---|"]
@@ -90,10 +91,12 @@ def report(rows: list[dict]) -> str:
                     placed = f"{sum(r['correct'] for r in good)}/{sum(len(r['order']) for r in good)}"
             crashed = sum(r.get("ended") == "controller_error" for r in good)
             unsteered = sum(r.get("ended") == "timeout_unsteered" for r in good) if steer else "-"
+            early = sum(r.get("ended") == "wrong_block_unsteered" for r in good) if steer else "-"
+            bounced = "-" if steer else sum(r.get("ended") == "bounced_out" for r in good)
             errors = sum(k[:2] == (condition, run) and length in (None, len(k[3])) for k in attempts)
             sequential, starved = timing(good)
             success.append(f"| {condition} | {blocks} | {run} | {wins}/{n} | {rate} | {placed} | {crashed} "
-                           f"| {unsteered} | {sequential} | {starved} | {errors} |")
+                           f"| {unsteered} | {early} | {bounced} | {sequential} | {starved} | {errors} |")
         for first, second in itertools.combinations(scored, 2):
             shared = scored[first].keys() & scored[second].keys()
             if not shared:

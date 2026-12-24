@@ -9,6 +9,7 @@ import itertools
 import json
 import math
 import os
+import signal
 import sys
 import uuid
 from collections import Counter
@@ -488,7 +489,7 @@ def test_spans_take_their_times_from_the_ticks_sent_and_cover_the_capture(tmp_pa
     order = blocks.order_for(7, blocks.TRAIN_ORDERS)
     track, planned = blocks.plan(order, 7, HOME)
     start = next(t for verb, t, _ in cell.log if verb == "start_capture")
-    stop = next(t for verb, t, _ in cell.log if verb == "stop_capture")
+    stop = [t for verb, t, _ in cell.log if verb == "stop_capture"][-1]  # not the ones before the episode
     sent = [t for verb, t, _ in cell.log if verb == "teleop_move"]
     assert row["sequence_window"] == [start, stop]
     assert stop - start > track.t + 1  # the slow ticks really stretched it
@@ -503,13 +504,196 @@ def test_spans_take_their_times_from_the_ticks_sent_and_cover_the_capture(tmp_pa
     assert min(b - a for a, b in itertools.pairwise(sent)) >= 0.1 - 1e-6  # late ticks don't come in bursts
 
 
-def test_an_exception_still_stops_capture_and_teleop(tmp_path):
+def test_an_exception_still_stops_capture_and_teleop(tmp_path, capsys):
     cell = Cell()
     cell.fail_move_at = 20
-    with pytest.raises(RuntimeError, match="fell over"):
-        run_expert(cell, tmp_path, "--seeds", "0")
+    run_expert(cell, tmp_path, "--seeds", "0")
     assert [c[0] for c in cell.log][-2:] == ["stop_capture", "teleop_stop"]
     assert not (tmp_path / "episodes.jsonl").exists()
+    out = capsys.readouterr().out
+    assert "teleop fell over" in out and "not recorded: 0" in out
+
+
+@pytest.mark.parametrize("flags", [[], ["--no-capture"], ["--probe", "pol"]])
+def test_capture_is_stopped_at_startup_and_before_every_episode(tmp_path, flags):
+    cell = Cell()
+    cell.resources["pol"] = FakePolicy(cell)
+    run_expert(cell, tmp_path, "--seeds", "5000-5001" if flags else "0-1", *flags)
+    verbs = [c[0] for c in cell.log if c[0] != "teleop_move"]
+    assert verbs[0] == "stop_capture"
+    first, second = [i for i, v in enumerate(verbs) if v == "teleop_start"]
+    assert verbs[:first].count("stop_capture") >= 2  # at startup and for the episode
+    after_first = verbs[first + 1:second]
+    assert after_first.count("stop_capture") >= (1 if flags else 2)  # a capture's own end doesn't count
+
+
+def test_a_failed_seed_is_skipped_and_recorded_on_the_next_run(tmp_path, capsys):
+    cell = Cell()
+    cell.fail_move_at = 20
+    run_expert(cell, tmp_path, "--seeds", "0-2")
+    assert [r["seed"] for r in lines(tmp_path / "episodes.jsonl")] == [1, 2]
+    packaging.package(tmp_path / "episodes.jsonl", tmp_path / "labels")
+    assert len((tmp_path / "labels" / "episodes.txt").read_text().split()) == 2
+    assert "not recorded: 0" in capsys.readouterr().out
+    run_expert(cell, tmp_path, "--seeds", "0-2")
+    assert [r["seed"] for r in lines(tmp_path / "episodes.jsonl")] == [1, 2, 0]
+
+
+def test_three_failed_seeds_in_a_row_stop_the_expert(tmp_path):
+    cell = Cell()
+
+    def fail(point):
+        raise RuntimeError("lost the machine at addr")
+
+    cell.move_tool = fail
+    with pytest.raises(SystemExit) as stopped:
+        run_expert(cell, tmp_path, "--seeds", "0-9")
+    assert "3 seeds in a row" in str(stopped.value) and "addr" not in str(stopped.value)
+    assert [c[0] for c in cell.log].count("start_capture") == 3
+    assert cell.log[-1][0] == "stop_capture"
+    assert not (tmp_path / "episodes.jsonl").exists()
+
+
+def test_a_seed_that_works_resets_the_failure_count(tmp_path):
+    class Flaky(Cell):
+        tries = 0
+
+        async def do_command(self, command, **kwargs):
+            if "teleop_start" in command:
+                self.tries += 1
+                if self.tries % 3:  # fails, fails, works
+                    raise RuntimeError("dropped")
+            return await super().do_command(command, **kwargs)
+
+    run_expert(Flaky(), tmp_path, "--seeds", "0-5")
+    assert [r["seed"] for r in lines(tmp_path / "episodes.jsonl")] == [2, 5]
+
+
+def test_a_failed_stop_capture_is_retried_and_the_episode_kept(tmp_path):
+    class Flaky(Cell):
+        failures = 0
+
+        async def do_command(self, command, **kwargs):
+            if "stop_capture" in command and self.log and self.log[-1][0] == "teleop_move" and self.failures < 2:
+                self.failures += 1
+                raise RuntimeError("dropped")
+            return await super().do_command(command, **kwargs)
+
+    cell = Flaky()
+    run_expert(cell, tmp_path, "--seeds", "0")
+    assert cell.failures == 2 and [c[0] for c in cell.log][-2:] == ["stop_capture", "teleop_stop"]
+    assert [r["seed"] for r in lines(tmp_path / "episodes.jsonl")] == [0]
+
+
+@pytest.mark.parametrize("hangs", ["teleop_move", "stop_capture", "get_prop_pose", "grab"])
+def test_a_hung_rpc_fails_the_seed_instead_of_the_whole_capture(tmp_path, monkeypatch, capsys, hangs):
+    class Hung(Cell):
+        async def do_command(self, command, **kwargs):
+            started = any(c[0] == "teleop_move" for c in self.log)
+            if started and (hangs in command or command.get("command") == hangs):
+                await asyncio.sleep(3600)
+            return await super().do_command(command, **kwargs)
+
+        async def grab(self, **kwargs):
+            if hangs == "grab":
+                await asyncio.sleep(3600)
+            return await super().grab()
+
+    monkeypatch.setattr(expert.b, "RPC_S", 0.05, raising=False)
+    cell = Hung()
+    asyncio.run(asyncio.wait_for(expert.run(cell, expert_args("--seeds", "0"), tmp_path, cell.clock), 10))
+    assert not (tmp_path / "episodes.jsonl").exists()
+    assert "TimeoutError" in capsys.readouterr().out
+    assert any(c[0] == "teleop_stop" for c in cell.log[2:])
+
+
+# -- signals ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def signals():
+    """SIGTERM and SIGHUP are only noted while the test runs, so a script that doesn't handle one doesn't take
+    pytest down."""
+    caught = []
+    before = {s: signal.signal(s, lambda n, _: caught.append(n)) for s in (signal.SIGTERM, signal.SIGHUP)}
+    yield caught
+    for s, handler in before.items():
+        signal.signal(s, handler)
+
+
+async def deliver(sig):
+    os.kill(os.getpid(), sig)
+    await asyncio.sleep(0.05)  # the loop runs the handler, and a cancel lands here
+
+
+def run_main(module, cell, tmp_path, monkeypatch, *argv):
+    async def connect(args):
+        return cell
+
+    async def close():
+        cell.closed_robot = True
+
+    cell.close = close
+    monkeypatch.setattr(module.b, "connect", connect)
+    monkeypatch.setattr(module.b, "Clock", lambda: cell.clock)
+    monkeypatch.setattr(module, "HERE", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["script", "addr", "kid", "sekrit", *argv])
+    asyncio.run(module.main())
+
+
+class Signalled(Cell):
+    """Signals the process at the named command, and takes a while to stop capture."""
+
+    def __init__(self, at):
+        super().__init__()
+        self.at = dict(at)  # command -> signal
+        self.stopped = 0  # stop_captures that finished
+
+    async def do_command(self, command, **kwargs):
+        for key in list(self.at):
+            if key in command and (key != "stop_capture" or any(c[0] == "start_capture" for c in self.log)):
+                await deliver(self.at.pop(key))
+        if "stop_capture" in command:
+            await asyncio.sleep(0.02)
+            self.stopped += 1
+        return await super().do_command(command, **kwargs)
+
+
+@pytest.mark.parametrize("at", [
+    {"teleop_move": signal.SIGTERM},
+    {"teleop_move": signal.SIGHUP},
+    {"teleop_move": signal.SIGHUP, "stop_capture": signal.SIGTERM},  # a second one during the cleanup
+    {"stop_capture": signal.SIGTERM},  # the first one during the cleanup
+])
+def test_a_signal_still_stops_capture_and_teleop(tmp_path, monkeypatch, signals, at):
+    cell = Signalled(at)
+    with pytest.raises(SystemExit, match="stopped by SIG"):
+        run_main(expert, cell, tmp_path, monkeypatch, "--seeds", "0-3")
+    assert [c[0] for c in cell.log][-2:] == ["stop_capture", "teleop_stop"]
+    assert [c[0] for c in cell.log].count("start_capture") == 1
+    assert cell.stopped == sum(c[0] == "stop_capture" for c in cell.log)  # none cut off
+    assert not (tmp_path / "episodes.jsonl").exists() and cell.closed_robot and not signals
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_a_signal_still_stops_the_controller(tmp_path, monkeypatch, signals, sig):
+    cell = Cell()
+
+    async def signalled(c):
+        await deliver(sig)
+
+    controller = cell.resources["ctl"] = FakeController(cell, [idle, signalled])
+    with pytest.raises(SystemExit, match=f"stopped by {sig.name}"):
+        run_main(evaluate, cell, tmp_path, monkeypatch, "--controller", "ctl", "--condition", "seen")
+    assert controller.commands[-1][1]["command"] == "stop" and len(controller.sent("start")) == 1
+    assert not list(tmp_path.glob("*.jsonl")) and cell.closed_robot and not signals
+
+
+def test_a_hangup_ignored_by_nohup_stays_ignored(tmp_path, monkeypatch, signals):
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    cell = Signalled({"teleop_move": signal.SIGHUP})
+    run_main(expert, cell, tmp_path, monkeypatch, "--seeds", "0")
+    assert [r["seed"] for r in lines(tmp_path / "episodes.jsonl")] == [0]
 
 
 @pytest.mark.parametrize("seeds", ["5000", "4990-5000", "6019", "10049", "0-20000"])
@@ -548,7 +732,7 @@ def test_the_ceiling_run_captures_nothing_and_keeps_to_its_own_file(tmp_path):
     run_expert(cell, tmp_path, "--seeds", "10000-10001", "--no-capture", "--condition", "held_out")
     run_expert(cell, tmp_path, "--seeds", "10000-10001", "--no-capture", "--condition", "held_out")
     assert not (tmp_path / "episodes.jsonl").exists()
-    assert not any(c[0].endswith("capture") for c in cell.log)
+    assert not any(c[0] == "start_capture" for c in cell.log)
     rows = lines(tmp_path / "ceiling.jsonl")
     assert [r["seed"] for r in rows] == [10000, 10001]
     held = blocks.orders_for("held_out")
@@ -578,7 +762,7 @@ def test_the_probe_asks_once_a_second_and_compares_with_the_current_label(tmp_pa
     cell = Cell()
     policy = cell.resources["pol"] = FakePolicy(cell)
     run_expert(cell, tmp_path, "--seeds", "5000", "--probe", "pol")
-    assert not any(c[0].endswith("capture") for c in cell.log)
+    assert not any(c[0] == "start_capture" for c in cell.log)
     (row,) = lines(tmp_path / "probe.jsonl")
     assert row["policy"] == "pol"
     samples = row["samples"]
@@ -919,6 +1103,27 @@ def test_a_block_that_lands_just_after_the_limit_ends_the_run_as_a_success():
     assert (row["success"], row["ended"]) == (True, "success") and row["seconds"] >= 30
 
 
+def test_a_block_that_bounces_out_after_the_stop_has_its_own_ending():
+    (colour,), _, _ = evaluate.episode_spec(0, "seen", 1)
+
+    async def bounce(cell):
+        cell.positions[colour] = on_table()
+
+    row, _ = evaluate_one(carry(colour), on_stop=bounce)
+    assert (row["success"], row["ended"], row["error"]) == (False, "bounced_out", "")
+
+
+def test_a_wrong_block_that_falls_in_after_the_stop_is_a_mistake():
+    (colour,), _, _ = evaluate.episode_spec(0, "seen", 1)
+    other = next(c for c in blocks.COLOURS if c != colour)
+
+    async def drop_another(cell):
+        cell.positions[other] = in_bin()
+
+    row, _ = evaluate_one(carry(colour), on_stop=drop_another)
+    assert (row["success"], row["ended"]) == (False, "mistake")
+
+
 def status_keys(regime, starved):
     return {"regime": regime, "starved_ticks": float(starved)}  # protobuf numbers are floats
 
@@ -1029,14 +1234,29 @@ def test_a_refused_steering_instruction_is_scored_only_if_the_controller_has_err
     assert bool(row["error"]) == (state == "running")
 
 
-def test_a_grasp_before_the_steering_is_an_error_not_a_score():
-    target, _ = steer_blocks(0)
+def snatch(colour):
+    """Grabbed and lifted before the tool is seen halfway."""
 
-    async def snatch(cell):
-        cell.move_tool([v * 1000 for v in cell.positions[target]])
+    async def grab_it(cell):
+        cell.move_tool([v * 1000 for v in cell.positions[colour]])
         await cell.grab()
 
-    row, controller = evaluate_one([snatch, over_bin, release, idle, idle], condition="steer", n=None)
+    return [grab_it, over_bin, release, idle, idle]
+
+
+@pytest.mark.parametrize("which", ["the target", "a third block"])
+def test_lifting_a_block_it_was_not_told_to_before_the_steering_is_a_failure_of_its_own_kind(which):
+    target, old = steer_blocks(0)
+    colour = target if which == "the target" else next(c for c in blocks.COLOURS if c not in (target, old))
+    row, controller = evaluate_one(snatch(colour), condition="steer", n=None)
+    assert not controller.sent("set_instruction")
+    assert (row["success"], row["steered"], row["picked"], row["ended"], row["error"]) == (
+        False, False, colour, "wrong_block_unsteered", "")
+
+
+def test_lifting_the_named_block_before_the_steering_is_an_error_not_a_score():
+    _, old = steer_blocks(0)
+    row, controller = evaluate_one(snatch(old), condition="steer", n=None)
     assert not controller.sent("set_instruction")
     assert row["success"] is False and "before the steering" in row["error"]
 
@@ -1056,6 +1276,33 @@ def test_one_failed_run_does_not_stop_the_rest_and_only_errors_are_rerun(tmp_pat
     assert "sekrit" not in path.read_text() and "addr" not in path.read_text()
     asyncio.run(evaluate.run(cell, args, tmp_path, cell.clock))
     assert [r["seed"] for r in lines(path)[3:]] == [10001]
+
+
+def test_three_errored_seeds_in_a_row_stop_the_eval_and_a_rerun_resumes(tmp_path, capsys):
+    cell = Cell()
+    controller = cell.resources["ctl"] = FakeController(cell)
+    controller.fail_start = (2, 3, 4)
+    args = evaluate.parse_args(["addr", "kid", "sekrit", "--controller", "ctl", "--condition", "seen",
+                                "--blocks", "1", "--seeds", "10000-10005"])
+    with pytest.raises(SystemExit) as stopped:
+        asyncio.run(evaluate.run(cell, args, tmp_path, cell.clock))
+    message = str(stopped.value)
+    assert "3 seeds in a row" in message and "no such service" in message and "addr" not in message
+    path = tmp_path / "eval-ctl-seen.jsonl"
+    assert [(r["seed"], bool(r["error"])) for r in lines(path)] == [
+        (10000, False), (10001, True), (10002, True), (10003, True)]
+    asyncio.run(evaluate.run(cell, args, tmp_path, cell.clock))
+    assert [r["seed"] for r in lines(path)[4:]] == [10001, 10002, 10003, 10004, 10005]
+
+
+def test_errors_apart_do_not_stop_the_eval(tmp_path):
+    cell = Cell()
+    controller = cell.resources["ctl"] = FakeController(cell)
+    controller.fail_start = (1, 2, 4, 5)
+    args = evaluate.parse_args(["addr", "kid", "sekrit", "--controller", "ctl", "--condition", "seen",
+                                "--blocks", "1", "--seeds", "10000-10005"])
+    asyncio.run(evaluate.run(cell, args, tmp_path, cell.clock))
+    assert len(lines(tmp_path / "eval-ctl-seen.jsonl")) == 6
 
 
 def test_a_run_that_could_not_be_stopped_is_an_error():
@@ -1254,3 +1501,53 @@ def test_report_reads_files_and_refuses_demos(tmp_path, capsys):
     assert cells(capsys.readouterr().out, "seen", "all", "a")[0][0] == "0/1"
     with pytest.raises(SystemExit, match="not an evaluation"):
         report.main([str(write_rows(tmp_path / "episodes.jsonl", episode_row(0, "a")))])
+
+
+def test_the_report_counts_bounces_and_early_wrong_blocks():
+    rows = [result("a", 0, False, ended="bounced_out"), result("a", 1, True, ended="success"),
+            result("a", 2, False, condition="steer", ended="wrong_block_unsteered")]
+    text = report.report(rows)
+    header = [c.strip() for c in text.splitlines()[0].strip("|").split("|")]
+
+    def cell_of(condition, name):
+        (row,) = cells(text, condition, "1", "a")
+        return row[header.index(name) - 3]
+
+    assert (cell_of("seen", "bounced out"), cell_of("seen", "wrong block before steering")) == ("1", "-")
+    assert (cell_of("steer", "bounced out"), cell_of("steer", "wrong block before steering")) == ("-", "1")
+
+
+# -- the README -----------------------------------------------------------------------
+
+
+def readme():
+    return (example_path("language-blocks.json").parent / "README.md").read_text()
+
+
+def test_the_readmes_controller_config_squeezes_the_grip():
+    controller = json.loads(next(part for part in readme().split("```json\n")[1:]
+                                 if "vla:controller" in part).split("```")[0])
+    assert controller["attributes"]["gripper"]["write_args"] == {"squeeze": 10}
+
+
+def test_the_readmes_dataset_script_keeps_the_key_out_of_tracebacks(tmp_path, monkeypatch):
+    from viam.app.viam_client import ViamClient
+
+    assert "<key>" not in readme().split("<<'EOF'")[0].split("### Dataset")[1]
+    code = readme().split("<<'EOF'\n")[1].split("\nEOF")[0]
+
+    async def refuse(options):
+        raise RuntimeError("unauthenticated: s3cret for 0f0f0f0f-1234-4321-9999-0123456789ab")
+
+    monkeypatch.setattr(ViamClient, "create_from_dial_options", refuse)
+    for name, value in (("VIAM_ORG_ID", "org"), ("DATASET_ID", "ds"), ("VIAM_ORG_API_KEY_ID", "0f0f0f0f-1234-4321-9999-0123456789ab"),
+                        ("VIAM_ORG_API_KEY", "s3cret")):
+        monkeypatch.setenv(name, value)
+    labels = tmp_path / "examples" / "language-blocks" / "labels"
+    labels.mkdir(parents=True)
+    (labels / "episodes.txt").write_text("episode:a\n")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        exec(compile(code, "dataset", "exec"), {"__name__": "__main__"})  # noqa: S102
+    message = str(stopped.value)
+    assert "unauthenticated" in message and "s3cret" not in message and "0f0f0f0f-1234-4321-9999-0123456789ab" not in message

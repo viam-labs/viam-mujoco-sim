@@ -54,13 +54,20 @@ reaches the limit without ever getting halfway is a failure with `ended` `timeou
 | `timeout_unsteered` | `steer` only: the limit came before the instruction could be sent |
 | `no_subtask` | self-driven: the policy's first subtask was empty. A failure |
 | `controller_error` | the controller stopped with an error once running. A failure; `report.py` counts these, so look for an infrastructure fault before blaming the policy |
-| `error` | the run says nothing about the policy (an RPC failed, the controller never got going, a grasp came before the steering instruction). Not scored; run the command again |
+| `bounced_out` | the order was met when the run ended, but not after the rest that follows the stop. A failure |
+| `wrong_block_unsteered` | `steer` only: a block other than the named one was lifted before the instruction could be sent. A failure |
+| `error` | the run says nothing about the policy (an RPC failed, the controller never got going, the named block was lifted before the steering instruction could be sent). Not scored; run the command again |
 
 ## Runbook
 
 The scripts take `<address> <key-id> <key>`, or read `VIAM_ADDRESS`, `VIAM_API_KEY_ID` and `VIAM_API_KEY`; they
 write neither to a file. Run them from the repo root. **Run `expert.py` on the machine that runs `viam-server`**:
 label times come from its clock and frame times from viam-server's.
+
+Run long jobs inside `tmux` or with `nohup`, so a dropped SSH session doesn't end them. On SIGTERM or SIGHUP
+`expert.py` stops capture and teleop and `eval.py` stops the controller, then they exit; `kill -9` skips that, and
+the next `expert.py` run stops capture at startup. `expert.py` skips a seed whose run fails (run the command again
+for it) and `eval.py` marks it `error`; both stop after three failed seeds in a row.
 
 | Stage | Command or action |
 |---|---|
@@ -82,23 +89,31 @@ Run one controller at a time. `eval.py` skips seeds already in its file unless t
 `--seeds 6000-6019` for the baseline check. Its `errors` column counts every attempt that ended in `error`, those
 a rerun has since replaced included.
 
+Each `vla:policy` loads its model as soon as it is configured, and the machine has one 24 GB L4: keep only the
+policy under test, and its controller, in the config.
+
 The report also gives each policy's `sequential regime` and `starved ticks per run`, from the controller's
 `status`. A self-driven policy shares its GPU between subtasks and actions, which can push the controller into
 `sequential`, where the arm pauses between chunks: that costs it time against the 30 s per block that the other
-policies don't pay. If it shows up, raise the controller's `subtask_interval_s`. `unknown` means the value was not
-recorded, not that it was zero.
+policies don't pay. If it shows up, first make `infer` faster (fewer `num_steps`, an attribute of the
+`vla:policy`): a longer `subtask_interval_s` may not prevent the switch. Change `num_steps` on every policy compared,
+or report the difference. `unknown` means the value was not recorded, not that it was zero.
 
 ### Dataset
 
 The training dataset holds the sequences tagged with the episodes in `labels/episodes.txt`, and no others. Create
-it, then add them by tag. This takes an API key for the organization, not the machine's:
+it, then add them by tag. Wait until the data manager has finished syncing the captures before building the
+dataset. This takes an API key for the organization, not the machine's:
 
 ```sh
 viam dataset create --org-id=<org-id> --name=language-blocks --type=sequence   # prints the dataset's id
 
-VIAM_ORG_ID=<org-id> DATASET_ID=<dataset-id> VIAM_ORG_API_KEY_ID=<key-id> VIAM_ORG_API_KEY=<key> \
+export VIAM_ORG_ID=<org-id> DATASET_ID=<dataset-id>
+read -rp 'API key ID: ' VIAM_ORG_API_KEY_ID && read -rsp 'API key: ' VIAM_ORG_API_KEY   # not in shell history
+export VIAM_ORG_API_KEY_ID VIAM_ORG_API_KEY
+
 uv run python - <<'EOF'
-import asyncio, os
+import asyncio, os, sys
 from pathlib import Path
 from viam.app.viam_client import ViamClient
 from viam.rpc.dial import DialOptions
@@ -106,8 +121,7 @@ from viam.rpc.dial import DialOptions
 
 async def main():
     wanted = set(Path("examples/language-blocks/labels/episodes.txt").read_text().split())
-    app = await ViamClient.create_from_dial_options(
-        DialOptions.with_api_key(os.environ["VIAM_ORG_API_KEY"], os.environ["VIAM_ORG_API_KEY_ID"]))
+    app = await ViamClient.create_from_dial_options(DialOptions.with_api_key(key, key_id))
     found, token = {}, None
     while True:
         page, token = await app.data_client.list_sequences(os.environ["VIAM_ORG_ID"], page_token=token, page_size=100)
@@ -121,7 +135,11 @@ async def main():
     app.close()
 
 
-asyncio.run(main())
+key_id, key = os.environ["VIAM_ORG_API_KEY_ID"], os.environ["VIAM_ORG_API_KEY"]
+try:
+    asyncio.run(main())
+except Exception as e:  # a traceback or message can carry the key
+    sys.exit(f"{type(e).__name__}: {e}".replace(key, "<redacted>").replace(key_id, "<redacted>"))
 EOF
 ```
 
@@ -136,13 +154,15 @@ Shared arguments for every job:
 arms=pick-arm,grippers=pick-gripper,gripper_open=100,gripper_closed=0,cameras="'scene-cam wrist-cam'",image_size=224,fps=10,action_space=joints
 ```
 
-Give the three the same number of epochs, about 10: `steps` = 10 x frames / (`batch_size` x GPUs).
+Give the three the same `batch_size`, `steps` and GPUs. LeRobot's own FineART-VLA recipe is a full fine-tune
+(batch 8, 30,000 steps); these jobs train LoRA adapters, so if they look undertrained, raise `steps` for all three
+equally.
 
 | Model | Extra arguments |
 |---|---|
-| `language-pi05` | `policy=pi05,batch_size=16,steps=<steps>` |
-| `language-pi05-para` | `policy=pi05,batch_size=16,steps=<steps>,labels=viam:<org-id>/language-blocks-labels@1,label_mode=language` |
-| `language-fineart` | `policy=fineart_vla,batch_size=<n>,steps=<steps>,labels=viam:<org-id>/language-blocks-labels@1,label_mode=language` |
+| `language-pi05` | `policy=pi05,batch_size=16,steps=10000` |
+| `language-pi05-para` | `policy=pi05,batch_size=16,steps=10000,labels=viam:<org-id>/language-blocks-labels@1,label_mode=language` |
+| `language-fineart` | `policy=fineart_vla,batch_size=16,steps=10000,labels=viam:<org-id>/language-blocks-labels@1,label_mode=language` |
 
 ```sh
 viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-id> \
@@ -171,7 +191,12 @@ The controller, with cameras in training order:
    "arm_write": "stream", "fps": 10,
    "cameras": {"observation.images.scene_cam": "scene-cam", "observation.images.wrist_cam": "wrist-cam"},
    "state_joint_indices": [0, 1, 2, 3, 4, 5],
-   "gripper": {"type": "do_command", "name": "pick-gripper", "open_value": 100, "closed_value": 0}}}
+   "gripper": {"type": "do_command", "name": "pick-gripper", "open_value": 100, "closed_value": 0,
+               "write_args": {"squeeze": 10}}}}
 ```
+
+`squeeze` closes the gripper 10 points further than a command below 90 asks, and every policy needs it, the same
+value: the trained action is the next measured opening, so "closed" on a block is the 55 the block leaves the jaws
+at, and sent back as it is the block slips out. Keep `open_value` and `closed_value`: they also scale the state.
 
 `language-pi05` and `language-pi05-para` are the same with their own names, policies and models.

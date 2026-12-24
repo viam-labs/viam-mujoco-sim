@@ -8,8 +8,11 @@ Run it on the machine that runs viam-server: the labels are timed by this proces
 viam-server's. The address and keys can also come from VIAM_ADDRESS, VIAM_API_KEY_ID and VIAM_API_KEY.
 
 Captured runs append to episodes.jsonl, --no-capture runs (the ceiling) to ceiling.jsonl and --probe runs to
-probe.jsonl, all next to this script. The probe's share is over every seed in probe.jsonl for that policy and
-condition where the expert succeeded: a failed episode's labels don't describe what the cameras saw."""
+probe.jsonl, all next to this script. A seed whose run fails (an RPC error or timeout) is not written: run the
+command again for it. Three in a row stop the script.
+
+The probe's share is over every seed in probe.jsonl for that policy and condition where the expert succeeded: a
+failed episode's labels don't describe what the cameras saw."""
 
 from __future__ import annotations
 
@@ -75,10 +78,26 @@ def resize_with_pad(arr: np.ndarray, height: int, width: int) -> np.ndarray:
     return out
 
 
+async def stop_capture(sensor, clock: b.Clock) -> None:
+    """Tried again on a failure: capture left on records until something else stops it."""
+
+    async def tries() -> None:
+        for left in (2, 1, 0):
+            try:
+                await b.bounded(sensor.do_command({"stop_capture": True}))
+                return
+            except Exception:
+                if not left:
+                    raise
+                await clock.sleep(1.0)
+
+    await b.finish(tries())
+
+
 async def start_probe(robot, name: str):
     """A function that asks the policy for its next subtask from the live cameras and state."""
     policy = GenericService.from_robot(robot, name)
-    specs = await policy.do_command({"command": "specs"})
+    specs = await b.bounded(policy.do_command({"command": "specs"}))
     arm = Arm.from_robot(robot, "pick-arm")
     gripper = Gripper.from_robot(robot, "pick-gripper")
     views = {}  # feature key -> (camera, the (height, width) the controller would send)
@@ -126,8 +145,9 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, clock: 
     motion = MotionClient.from_robot(robot, "builtin")
     sensor = Sensor.from_robot(robot, "capture-control")
 
-    await motion.do_command({"teleop_stop": True})  # a pipeline left by a stopped run
-    home = await b.reset_scene(world, gripper, motion, seed, clock)
+    await stop_capture(sensor, clock)  # left on by a run that was killed
+    await b.bounded(motion.do_command({"teleop_stop": True}))  # a pipeline left by a stopped run
+    home = await b.bounded(b.reset_scene(world, gripper, motion, seed, clock))
     track, spans = b.plan(order, seed, (home.x, home.y, home.z))
     task, tag = b.task_text(order), f"episode:{uuid.uuid4()}"
     referee = b.Referee(order)
@@ -140,11 +160,11 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, clock: 
     try:
         req = MoveRequest(name="builtin", component_name="pick-gripper",
                           destination=PoseInFrame(reference_frame="world", pose=home))
-        await motion.do_command({"teleop_start": json_format.MessageToJson(req)})
+        await b.bounded(motion.do_command({"teleop_start": json_format.MessageToJson(req)}))
         start = clock.time()
         if capture:
-            await sensor.do_command({"start_capture": True, "frequency_hz": FPS,
-                                     "tags": [f"cmd:{task}", f"seed:{seed}", tag]})
+            await b.bounded(sensor.do_command({"start_capture": True, "frequency_hz": FPS,
+                                               "tags": [f"cmd:{task}", f"seed:{seed}", tag]}))
         due = clock.monotonic()
         for tick in range(last + 1 + TAIL_TICKS):
             (x, y, z), yaw, wanted = track.sample(tick / FPS)
@@ -155,8 +175,8 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, clock: 
             if wanted != grip:
                 grip = wanted
                 calls.append(gripper.open() if wanted == b.OPEN else gripper.grab())
-            await asyncio.gather(*calls)
-            referee.see(*await b.look(world, gripper))
+            await b.bounded(asyncio.gather(*calls))
+            referee.see(*await b.bounded(b.look(world, gripper)))
             # once a second, beside the ticks; a slow policy gets fewer samples, not a slower arm
             if ask and tick <= last and tick % FPS == 0 and (asking is None or asking.done()):
                 t = tick / FPS
@@ -165,18 +185,22 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, clock: 
             # a late tick delays the rest; catching up in a burst would squeeze the motion and its labels
             due = max(due + 1 / FPS, clock.monotonic())
             await clock.sleep(due - clock.monotonic())
+    except BaseException:
+        if asking:
+            asking.cancel()
+        raise
     finally:
         try:
             if capture:
-                await sensor.do_command({"stop_capture": True})
+                await stop_capture(sensor, clock)
             stop = clock.time()
         finally:
-            await motion.do_command({"teleop_stop": True})
+            await b.finish(b.bounded(motion.do_command({"teleop_stop": True})))
     if asking:
         await asking
     for _ in range(round(REST_S * FPS)):
         await clock.sleep(1 / FPS)
-        referee.see(*await b.look(world, gripper))
+        referee.see(*await b.bounded(b.look(world, gripper)))
 
     def wall(t: float) -> float:
         i = round(t * FPS)
@@ -233,8 +257,11 @@ async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) ->
     capture = not (args.no_capture or args.probe)
     out = out_dir / ("probe.jsonl" if args.probe else "ceiling.jsonl" if args.no_capture else "episodes.jsonl")
     orders = b.orders_for(args.condition, args.blocks)
+    sensor = Sensor.from_robot(robot, "capture-control")
+    await stop_capture(sensor, clock)  # whatever the flags: a killed run can have left it on
     ask = await start_probe(robot, args.probe) if args.probe else None
-    wins = n = 0
+    wins = n = failures = 0
+    failed: list[int] = []
     for seed in b.seeds(args.seeds):
         order = b.order_for(seed, orders)
         rows = b.read_rows(out)
@@ -254,11 +281,26 @@ async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) ->
                 (r["seed"], r["condition"], r["task"]) == (seed, args.condition, b.task_text(order)) for r in rows):
             print(f"seed {seed}: already measured, skipped", flush=True)  # a failure too: no second chances
             continue
-        row = await episode(robot, args, seed, order, capture, clock, ask)
+        try:
+            row = await episode(robot, args, seed, order, capture, clock, ask)
+        except Exception as e:
+            why, failures = b.scrub(e, args), failures + 1
+            failed.append(seed)
+            print(f"seed {seed}: ERROR, not recorded: {why}", flush=True)
+            if failures < b.FAILURES_IN_A_ROW:
+                continue
+            try:
+                await stop_capture(sensor, clock)
+            except Exception:
+                why += ". CAPTURE MAY STILL BE ON: stop it by running this again once the machine answers"
+            sys.exit(f"stopped: {failures} seeds in a row failed. Fix it and run the same command again. Last: {why}")
+        failures = 0
         b.append_row(out, row)
         wins, n = wins + row["success"], n + 1
         print(f"seed {seed}: {'ok' if row['success'] else 'FAIL'} {' '.join(order)} ({row['seconds']} s)", flush=True)
     print(f"expert: {wins}/{n}")
+    if failed:
+        print(f"not recorded: {', '.join(map(str, failed))}. Run the same command again for them.")
     if args.per_order is not None:
         done = b.latest_successes(b.read_rows(out)).values()
         print("recorded per order: " + ", ".join(
@@ -269,9 +311,14 @@ async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) ->
 
 async def main() -> None:
     args = parse_args()
+    signalled = b.cancel_on_signals()
     robot = await b.connect(args)
     try:
         await run(robot, args, HERE, b.Clock())
+    except asyncio.CancelledError:
+        if not signalled:
+            raise
+        sys.exit(f"stopped by {signalled[0]}")
     except Exception:
         sys.exit(b.scrub(traceback.format_exc(), args))
     finally:

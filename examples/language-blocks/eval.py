@@ -4,8 +4,8 @@ Usage: uv run python examples/language-blocks/eval.py <address> <key-id> <key> -
        --condition seen|wording|held_out|steer [--blocks 1|2|3] [--self-driven] [--seeds 10000-10049]
 
 Per seed: reset and lay out the blocks, start the controller, watch until success, the first mistake or the time
-limit, stop. Appends to eval-<controller>-<condition>.jsonl next to this script; seeds already there
-without an error are skipped. The address and keys can also come from VIAM_ADDRESS, VIAM_API_KEY_ID and
+limit, stop. Appends to eval-<controller>-<condition>.jsonl next to this script; seeds already there without an
+error are skipped, and three seeds with an error in a row stop the script. The address and keys can also come from VIAM_ADDRESS, VIAM_API_KEY_ID and
 VIAM_API_KEY."""
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ CONDITIONS = ("seen", "wording", "held_out", "steer")
 LIMIT_PER_BLOCK_S = 30.0  # about twice the expert's time, counted from the controller running
 READY_S = 180.0  # for the policy to load and, self-driven, write its first subtask
 POLL_S = 0.1
-RPC_S = 10.0  # a hung call fails the seed instead of the whole run
 REST_S = 1.0  # watched after the stop, for a released block to land
 STEER_AT = 0.5  # steer once this fraction of the horizontal way to the first-named block is left
 
@@ -53,10 +52,6 @@ def episode_spec(seed: int, condition: str, n_blocks: int | None) -> tuple[b.Ord
         return order, task, task
     others = [c for c in b.COLOURS if c != order[0]]
     return order, task, b.task_text((others[seed // len(orders) % len(others)],))
-
-
-async def bounded(call):
-    return await asyncio.wait_for(call, RPC_S)
 
 
 async def episode(robot, controller_name: str, seed: int, condition: str, n_blocks: int | None,
@@ -83,25 +78,25 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
 
     async def watch() -> bool:
         nonlocal tool
-        positions, holding = await bounded(b.look(world, gripper))
+        positions, holding = await b.bounded(b.look(world, gripper))
         if steer:
-            pose = (await bounded(motion.get_pose("pick-gripper", "world"))).pose
+            pose = (await b.bounded(motion.get_pose("pick-gripper", "world"))).pose
             tool = pose.x, pose.y, pose.z
         referee.see(positions, holding, tool)
         return holding
 
     try:
-        await bounded(controller.do_command({"command": "stop"}))  # a run left over from a stopped script
-        await bounded(motion.do_command({"teleop_stop": True}))
-        home = await bounded(b.reset_scene(world, gripper, motion, seed, clock))
+        await b.bounded(controller.do_command({"command": "stop"}))  # a run left over from a stopped script
+        await b.bounded(motion.do_command({"teleop_stop": True}))
+        home = await b.bounded(b.reset_scene(world, gripper, motion, seed, clock))
         start = {"command": "start", "task": first}
         if self_driven:
             start["self_driven"] = True
         began = clock.monotonic()
-        await bounded(controller.do_command(start))
+        await b.bounded(controller.do_command(start))
         while True:
             await clock.sleep(POLL_S)
-            status = await bounded(controller.do_command({"command": "status"}))
+            status = await b.bounded(controller.do_command({"command": "status"}))
             state = status.get("state")
             row["subtask_failures"] = status.get("subtask_failures", 0)
             row["last_error"] = b.scrub(status.get("last_error", ""), args)
@@ -113,19 +108,24 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
             if running_at is not None and "starved_ticks" in status:  # start resets the count
                 row["starved_ticks"] = int(status["starved_ticks"])
             holding = await watch()
-            if steer and not row["steered"] and state == "running":
-                if holding:
-                    raise RunError("the gripper held a block before the steering instruction")
-                if math.dist(tool[:2], block) < STEER_AT * math.dist((home.x, home.y), block):
-                    try:
-                        await bounded(controller.do_command(
-                            {"command": "set_instruction", "text": b.pick_text(order[0])}))
-                        row["steered"] = True
-                    except Exception:  # refused because the run just failed is the run's outcome
-                        status = await bounded(controller.do_command({"command": "status"}))
-                        if status.get("state") != "error":
-                            raise
-                        state, row["last_error"] = "error", b.scrub(status.get("last_error", ""), args)
+            if steer and not row["steered"] and referee.picked is not None:
+                # the named block is where the tool was bound, so only a missed poll gets here without steering;
+                # any other block is the policy not doing what it was told
+                if referee.picked == named:
+                    raise RunError("the named block was lifted before the steering instruction could be sent")
+                row["ended"] = "wrong_block_unsteered"
+                break
+            if (steer and not row["steered"] and state == "running" and not holding
+                    and math.dist(tool[:2], block) < STEER_AT * math.dist((home.x, home.y), block)):
+                try:
+                    await b.bounded(controller.do_command(
+                        {"command": "set_instruction", "text": b.pick_text(order[0])}))
+                    row["steered"] = True
+                except Exception:  # refused because the run just failed is the run's outcome
+                    status = await b.bounded(controller.do_command({"command": "status"}))
+                    if status.get("state") != "error":
+                        raise
+                    state, row["last_error"] = "error", b.scrub(status.get("last_error", ""), args)
             # steering is scored on the block lifted, everything else on the bin
             if steer and referee.picked is not None:
                 row["ended"] = "success" if referee.picked == order[0] else "mistake"
@@ -159,7 +159,7 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
         if running_at is not None:
             row["seconds"] = round(clock.monotonic() - running_at, 1)
         try:
-            await bounded(controller.do_command({"command": "stop"}))
+            await b.finish(b.bounded(controller.do_command({"command": "stop"})))
         except Exception as e:  # still running: what happens next isn't this seed's outcome
             row["error"] = row["error"] or f"stop failed: {b.scrub(e, args)}"
     if not row["error"]:
@@ -177,6 +177,8 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
     row["success"] = not row["error"] and done
     if row["success"]:  # it can land after the limit, while the arm is stopping
         row["ended"] = "success"
+    elif row["ended"] == "success":  # seen done, and no longer after the rest
+        row["ended"] = "mistake" if referee.score.failed else "bounced_out"
     if steer:
         row["picked"] = referee.picked
     return row
@@ -208,22 +210,31 @@ async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) ->
     if len(todo) < len(seeds):
         print(f"{len(seeds) - len(todo)} seed(s) already in {out.name}, not run again: move the file away to "
               "measure a retrained model", flush=True)
-    wins = errors = 0
-    for seed in todo:
+    wins = errors = in_a_row = 0
+    for n, seed in enumerate(todo, 1):
         row = await episode(robot, args.controller, seed, args.condition, args.blocks, args.self_driven, clock, args)
         b.append_row(out, row)
         wins, errors = wins + row["success"], errors + bool(row["error"])
         print(f"seed {seed}: {'ok' if row['success'] else 'FAIL'} {row['ended']} {row['correct']}/{row['blocks']} "
               f"{row['seconds']} s {row['error']}", flush=True)
+        in_a_row = in_a_row + 1 if row["error"] else 0
+        if in_a_row == b.FAILURES_IN_A_ROW:
+            sys.exit(f"stopped after {n} of {len(todo)} seed(s): {in_a_row} seeds in a row had an error. Fix it and "
+                     f"run the same command again; finished seeds are skipped. Last: {row['error']}")
     print(f"{args.controller} {args.condition}, this run: {wins}/{len(todo) - errors}, {errors} error(s) to rerun. "
           f"Totals: report.py {out}")
 
 
 async def main() -> None:
     args = parse_args()
+    signalled = b.cancel_on_signals()
     robot = await b.connect(args)
     try:
         await run(robot, args, HERE, b.Clock())
+    except asyncio.CancelledError:
+        if not signalled:
+            raise
+        sys.exit(f"stopped by {signalled[0]}")
     except Exception:
         sys.exit(b.scrub(traceback.format_exc(), args))
     finally:

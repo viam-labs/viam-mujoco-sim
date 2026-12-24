@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import random
+import signal
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -66,6 +67,9 @@ LIFTED_MM = TABLE_TOP_MM + BLOCK_MM + 5.0
 PLACE_Z_MM = TABLE_TOP_MM + BLOCK_MM / 2  # a block's centre when it stands on the table
 RESET_S = 0.5  # for the reset world to be read back
 SETTLE_SCENE_S = 1.0  # for the placed blocks to come to rest
+
+RPC_S = 10.0  # a hung call fails the seed instead of the whole run
+FAILURES_IN_A_ROW = 3  # seeds: more means the machine or a service is broken, not the seeds
 
 MOTIONS = ("move above the block", "move down", "close the gripper", "move up", "move over the bin",
            "open the gripper")
@@ -306,6 +310,37 @@ class Clock:
     monotonic = staticmethod(time.monotonic)
     time = staticmethod(time.time)
     sleep = staticmethod(asyncio.sleep)
+
+
+async def bounded(call):
+    return await asyncio.wait_for(call, RPC_S)
+
+
+async def finish(call):
+    """A cleanup call, run to the end even if the script is cancelled while it is in flight."""
+    task = asyncio.ensure_future(call)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
+
+
+def cancel_on_signals() -> list[str]:
+    """SIGTERM and SIGHUP cancel the current task, so the script's cleanup runs as on Ctrl-C. Only the first:
+    another must not cut the cleanup short. One already ignored, as nohup does SIGHUP, stays ignored. The
+    returned list gets the signal's name."""
+    task, loop, got = asyncio.current_task(), asyncio.get_running_loop(), []
+
+    def stop(name: str) -> None:
+        if not got:
+            got.append(name)
+            task.cancel()
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            loop.add_signal_handler(sig, stop, sig.name)
+    return got
 
 
 async def look(world, gripper) -> tuple[dict[str, list[float]], bool]:
