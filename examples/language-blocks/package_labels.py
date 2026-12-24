@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import blocks as b
 import wordings
 
-SOURCE = "sim-scripted-expert"
+SOURCE = "script"  # the simulator's scripted expert
 STAMP = pa.timestamp("us", tz="UTC")
 SPANS = pa.schema([("episode", pa.string()), ("kind", pa.string()), ("text", pa.string()), ("start_time", STAMP),
                    ("end_time", STAMP), ("camera", pa.string()), ("source", pa.string())])

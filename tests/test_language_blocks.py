@@ -2,7 +2,9 @@
 scene config."""
 
 import asyncio
+import base64
 import importlib.util
+import io
 import itertools
 import json
 import math
@@ -13,6 +15,7 @@ from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -370,6 +373,8 @@ class Cell:
         self.move_takes = lambda n: 0.0
         self.moves = 0
         self.fail_move_at = None
+        self.grip_slips = False  # the jaws close but hold nothing
+        self.image = Image.new("RGB", (640, 480))
         self.resources = {}
 
     def get_component(self, name):
@@ -414,7 +419,7 @@ class Cell:
     async def grab(self, **kwargs):
         self.closed = True
         for colour, p in self.positions.items():
-            if math.dist([v * 1000 for v in p], self.tool) < 10:
+            if not self.grip_slips and math.dist([v * 1000 for v in p], self.tool) < 10:
                 self.held = colour
         return True
 
@@ -438,7 +443,7 @@ class Cell:
 
     # camera
     async def get_images(self, **kwargs):
-        return [pil_to_viam_image(Image.new("RGB", (640, 480)), CameraMimeType.JPEG)], None
+        return [pil_to_viam_image(self.image, CameraMimeType.PNG)], None
 
 
 def lines(path):
@@ -554,15 +559,19 @@ def test_the_ceiling_run_captures_nothing_and_keeps_to_its_own_file(tmp_path):
 
 
 class FakePolicy:
-    def __init__(self, cell):
+    def __init__(self, cell, size=(224, 224), reply=lambda n: "Pick up the red block."):
         self.cell, self.asked = cell, []
+        self.size, self.reply = size, reply
 
     async def do_command(self, command, **kwargs):
         if command["command"] == "specs":
             return {"image_feature_keys": ["observation.images.scene_cam", "observation.images.wrist_cam"],
-                    "preprocess_image_size": [224, 224], "input_features": {}}
+                    "preprocess_image_size": list(self.size), "input_features": {}}
         self.asked.append((self.cell.clock.time(), command))
-        return {"text": "Pick up the red block."}
+        said = self.reply(len(self.asked))
+        if isinstance(said, Exception):
+            raise said
+        return {"text": said}
 
 
 def test_the_probe_asks_once_a_second_and_compares_with_the_current_label(tmp_path):
@@ -571,6 +580,7 @@ def test_the_probe_asks_once_a_second_and_compares_with_the_current_label(tmp_pa
     run_expert(cell, tmp_path, "--seeds", "5000", "--probe", "pol")
     assert not any(c[0].endswith("capture") for c in cell.log)
     (row,) = lines(tmp_path / "probe.jsonl")
+    assert row["policy"] == "pol"
     samples = row["samples"]
     order = blocks.order_for(5000, blocks.TRAIN_ORDERS)
     track, spans = blocks.plan(order, 5000, HOME)
@@ -586,6 +596,64 @@ def test_the_probe_asks_once_a_second_and_compares_with_the_current_label(tmp_pa
     image = command["images"]["observation.images.scene_cam"]
     assert (image["height"], image["width"], image["encoding"]) == (224, 224, "jpeg")
     assert command["state"]["values"] == [0.0, -90.0, 90.0, -90.0, -90.0, 0.0, 0.0]  # the gripper: 0 = open
+
+
+def probe(tmp_path, seeds, grip_slips=False, **policy):
+    cell = Cell()
+    cell.grip_slips = grip_slips
+    fake = cell.resources["pol"] = FakePolicy(cell, **policy)
+    run_expert(cell, tmp_path, "--seeds", seeds, "--probe", "pol")
+    return fake
+
+
+def score_line(capsys):
+    return next(line for line in capsys.readouterr().out.splitlines() if line.startswith("pol:"))
+
+
+def test_the_probe_leaves_out_episodes_the_expert_failed(tmp_path, capsys):
+    probe(tmp_path, "5000", grip_slips=True)
+    assert lines(tmp_path / "probe.jsonl")[0]["success"] is False
+    assert score_line(capsys).startswith("pol: 0/0 subtasks matched")
+    probe(tmp_path, "5001")
+    (_, good) = lines(tmp_path / "probe.jsonl")
+    matched = sum(s["match"] for s in good["samples"])
+    line = score_line(capsys)
+    assert line.startswith(f"pol: {matched}/{len(good['samples'])} ") and "1 seed(s) left out" in line
+
+
+def test_an_empty_subtask_is_a_miss_and_other_errors_are_counted_apart(tmp_path, capsys):
+    def reply(n):
+        if n == 1:
+            return RuntimeError("the policy generated an empty subtask")
+        return RuntimeError("socket closed") if n == 2 else "nonsense"
+
+    fake = probe(tmp_path, "5000", reply=reply)
+    line = score_line(capsys)
+    assert line.startswith(f"pol: 0/{len(fake.asked) - 1} ") and "1 sample(s) lost to other errors" in line
+
+
+def test_the_probe_total_is_the_files_and_a_done_seed_is_not_repeated(tmp_path, capsys):
+    first = probe(tmp_path, "5000")
+    capsys.readouterr()
+    second = probe(tmp_path, "5000-5001")
+    rows = lines(tmp_path / "probe.jsonl")
+    assert [r["seed"] for r in rows] == [5000, 5001]
+    samples = [s for r in rows for s in r["samples"]]
+    assert len(samples) == len(first.asked) + len(second.asked)
+    assert score_line(capsys).startswith(f"pol: {sum(s['match'] for s in samples)}/{len(samples)} ")
+
+
+def test_probe_images_are_resized_as_the_controller_does_it(tmp_path):
+    # stripes 4 px wide each: a 4x bilinear downscale without antialiasing samples only the white middle
+    stripes = np.tile(np.array([0, 255, 255, 0], dtype=np.uint8), (480, 160))
+    cell = Cell()
+    cell.image = Image.fromarray(np.dstack([stripes] * 3))
+    fake = cell.resources["pol"] = FakePolicy(cell, size=(160, 160))  # 640x480 -> 120x160, black above
+    run_expert(cell, tmp_path, "--seeds", "5000", "--probe", "pol")
+    sent = fake.asked[0][1]["images"]["observation.images.scene_cam"]
+    got = np.asarray(Image.open(io.BytesIO(base64.b64decode(sent["data"]))))
+    assert got.shape == (160, 160, 3)
+    assert got[:36].max() < 10 and got[44:].min() > 245
 
 
 def test_keys_come_from_the_environment_and_never_reach_an_error(monkeypatch):
@@ -641,6 +709,13 @@ def test_the_referee_says_which_block_was_lifted_first():
     assert referee.picked == "green"
 
 
+def test_of_two_blocks_up_the_one_at_the_tool_was_picked():
+    referee = blocks.Referee(("blue",))
+    both = {"red": [0.45, 0.0, 0.2], "green": [0.5, 0.0, 0.2], "blue": on_table()}
+    referee.see(both, True, (501.0, 0.0, 200.0))
+    assert referee.picked == "green"
+
+
 # -- eval.py --------------------------------------------------------------------------
 
 
@@ -686,6 +761,10 @@ class FakeController:
         self.commands = []
         self.fail_start = ()  # start call numbers that raise
         self.fail_stop = False
+        self.error_text = "boom at addr"
+        self.instruction_fails = None  # the state status reports once set_instruction has failed
+        self.on_stop = None
+        self.telemetry = []  # more status keys, one dict per status call
         self.starts = 0
 
     async def do_command(self, command, **kwargs):
@@ -699,6 +778,11 @@ class FakeController:
             self.pending = list(self.states)
         if verb == "stop" and self.starts and self.fail_stop:
             raise RuntimeError("stop timed out")
+        if verb == "stop" and self.starts and self.on_stop:
+            await self.on_stop(self.cell)
+        if verb == "set_instruction" and self.instruction_fails:
+            self.pending = [self.instruction_fails] * 10_000
+            raise RuntimeError("set_instruction: nothing is running")
         if verb != "status":
             return {"ok": True}
         if self.pending:
@@ -707,7 +791,8 @@ class FakeController:
             step = next(self.steps, None)
             state = (await step(self.cell)) if step else None
             state = state or "running"
-        return {"state": state, "last_error": "boom at addr" if state == "error" else "", "subtask_failures": 0}
+        more = self.telemetry.pop(0) if self.telemetry else {}
+        return {"state": state, "last_error": self.error_text if state == "error" else "", "subtask_failures": 0} | more
 
     def sent(self, verb):
         return [(t, c) for t, c in self.commands if c["command"] == verb]
@@ -749,9 +834,10 @@ def carry(colour):
     return [toward(colour), grab, over_bin, release, idle, idle]
 
 
-def evaluate_one(script, seed=0, condition="seen", n=1, cell=None, self_driven=False, states=()):
+def evaluate_one(script, seed=0, condition="seen", n=1, cell=None, self_driven=False, states=(), **controller_is):
     cell = cell or Cell()
     controller = cell.resources["ctl"] = FakeController(cell, script, states)
+    vars(controller).update(controller_is)
     args = SimpleNamespace(address="addr", key_id="kid", key="sekrit")
     row = asyncio.run(evaluate.episode(cell, "ctl", seed, condition, n, self_driven, cell.clock, args))
     return row, controller
@@ -804,41 +890,130 @@ def test_a_policy_that_never_gets_ready_is_an_error():
     assert controller.commands[-1][1]["command"] == "stop"
 
 
+@pytest.mark.parametrize("why", [
+    "first subtask prediction failed: the policy generated an empty subtask",
+    "first subtask prediction failed: next_subtask returned an empty or non-string text: ''",
+])
+def test_an_empty_first_subtask_is_a_scored_failure(why):
+    row, _ = evaluate_one([], self_driven=True, states=["waiting_for_policy", "error"], error_text=why)
+    assert (row["ended"], row["error"], row["success"]) == ("no_subtask", "", False)
+
+
+@pytest.mark.parametrize("why", [
+    "first subtask prediction failed: next_subtask did not return within 30s",
+    "self_driven: the policy cannot generate subtasks",
+    "policy failed to load",
+])
+def test_other_failures_before_running_stay_errors(why):
+    row, _ = evaluate_one([], self_driven=True, states=["error"], error_text=why)
+    assert row["ended"] == "error" and why in row["error"]
+
+
+def test_a_block_that_lands_just_after_the_limit_ends_the_run_as_a_success():
+    (colour,), _, _ = evaluate.episode_spec(0, "seen", 1)
+
+    async def let_go(cell):
+        await cell.open()
+
+    row, _ = evaluate_one([toward(colour), grab, over_bin], on_stop=let_go)
+    assert (row["success"], row["ended"]) == (True, "success") and row["seconds"] >= 30
+
+
+def status_keys(regime, starved):
+    return {"regime": regime, "starved_ticks": float(starved)}  # protobuf numbers are floats
+
+
+def test_eval_records_how_often_the_controller_was_sequential_and_its_starved_ticks():
+    running = ["overlap", "sequential", "sequential", "overlap", "sequential", "sequential", "overlap", "overlap",
+               "overlap"]
+    telemetry = [status_keys("sequential", 0)] * 2  # before running: not a poll of the run
+    telemetry += [status_keys(regime, i) for i, regime in enumerate(running)]
+    telemetry += [status_keys("sequential", 9)]  # the poll that finds the error: its count stands, not its regime
+    row, _ = evaluate_one([idle] * 9 + [error], states=["waiting_for_policy"] * 2, telemetry=telemetry)
+    assert (row["sequential_seen"], row["sequential_fraction"]) == (True, pytest.approx(4 / 9, abs=1e-3))
+    assert row["starved_ticks"] == 9 and isinstance(row["starved_ticks"], int)
+    row, _ = evaluate_one([idle, error], telemetry=[status_keys("overlap", 0)] * 2)
+    assert (row["sequential_seen"], row["sequential_fraction"], row["starved_ticks"]) == (False, 0.0, 0)
+
+
+@pytest.mark.parametrize("states, telemetry", [
+    ([], []),  # a controller that doesn't report them
+    (["waiting_for_policy", "error"], [status_keys("", 0)] * 2),  # never ran
+])
+def test_telemetry_that_was_never_reported_is_unknown(states, telemetry):
+    row, _ = evaluate_one([idle, error], states=states, telemetry=list(telemetry))
+    assert (row["sequential_seen"], row["sequential_fraction"], row["starved_ticks"]) == (None, None, None)
+
+
 def test_self_driven_is_passed_on():
     row, controller = evaluate_one([], self_driven=True, states=["error"])
     assert controller.sent("start")[0][1]["self_driven"] is True and row["self_driven"] is True
 
 
-@pytest.mark.parametrize("seed", range(6))
-def test_steer_renames_the_block_after_motion_and_before_the_grasp_and_scores_it(seed):
-    (target,), task, first = evaluate.episode_spec(seed, "steer", None)
-    grabbed = []
+def steer_blocks(seed):
+    """(the block steered to, the block named at the start)."""
+    (target,), _, first = evaluate.episode_spec(seed, "steer", None)
+    return target, next(c for c in blocks.COLOURS if blocks.task_text((c,)) == first)
 
-    async def note(cell):
-        grabbed.append(cell.clock.time())
+
+def approach(colour, fraction, seen=None):
+    """Above the point `fraction` of the way from home to the block."""
+
+    async def step(cell):
+        x, y = (v * 1000 for v in cell.positions[colour][:2])
+        cell.move_tool((HOME[0] + fraction * (x - HOME[0]), HOME[1] + fraction * (y - HOME[1]), 300.0))
+        if seen is not None:
+            seen.append(cell.clock.time())
+
+    return step
+
+
+def lift(colour, at=None):
+    async def close(cell):
+        if at is not None:
+            at.append(cell.clock.time())
         await cell.grab()
 
-    script = [idle, idle, toward(target), idle, idle, toward(target), note, over_bin, release, idle, idle]
+    return [toward(colour), close, over_bin]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_steer_halfway_to_the_first_block_and_succeeds_on_lifting_the_new_one(seed):
+    target, old = steer_blocks(seed)
+    short, past, grabbed = [], [], []
+    script = [idle, approach(old, 0.4, short), idle, approach(old, 0.6, past), idle, *lift(target, grabbed),
+              *[idle] * 20]
     row, controller = evaluate_one(script, seed=seed, condition="steer", n=None)
     ((at, command),) = controller.sent("set_instruction")
-    assert command["text"] == task and controller.sent("start")[0][1]["task"] == first
-    assert controller.sent("start")[0][0] + 0.25 < at < grabbed[0]  # only once the arm moved
-    assert (row["success"], row["steered"], row["picked"]) == (True, True, target)
-    assert (row["order"], row["task"], row["from_task"]) == ([target], task, first)
+    assert command == {"command": "set_instruction", "text": f"pick up the {target} block"}
+    assert controller.sent("start")[0][1]["task"] == blocks.task_text((old,))
+    assert short[0] < past[0] <= at < grabbed[0]
+    assert (row["success"], row["steered"], row["picked"], row["ended"]) == (True, True, target, "success")
+    assert row["seconds"] < 2  # it ends at the lift, with nothing binned
+    assert (row["order"], row["task"], row["from_task"]) == (
+        [target], blocks.task_text((target,)), blocks.task_text((old,)))
 
 
-def test_steer_scores_the_new_block_not_the_first_one_named():
-    _, _, first = evaluate.episode_spec(0, "steer", None)
-    old = next(c for c in blocks.COLOURS if blocks.task_text((c,)) == first)
-    row, _ = evaluate_one([toward(old), idle, *carry(old)], condition="steer", n=None)
-    assert (row["success"], row["picked"], row["ended"]) == (False, old, "mistake")
+def test_lifting_another_block_first_ends_a_steering_run_as_a_mistake():
+    target, old = steer_blocks(0)
+    script = [approach(old, 0.6), idle, *lift(old), release, idle, *lift(target), release]
+    row, _ = evaluate_one(script, condition="steer", n=None)
+    assert (row["success"], row["picked"], row["ended"], row["error"]) == (False, old, "mistake", "")
+    assert row["seconds"] < 1
 
 
-def test_a_controller_that_errs_as_the_arm_first_moves_is_scored_not_steered():
-    (target,), _, _ = evaluate.episode_spec(0, "steer", None)
+def test_a_steering_run_that_never_gets_halfway_is_a_failure_of_its_own_kind():
+    _, old = steer_blocks(0)
+    row, controller = evaluate_one([approach(old, 0.4)], condition="steer", n=None)
+    assert not controller.sent("set_instruction")
+    assert (row["success"], row["steered"], row["ended"], row["error"]) == (False, False, "timeout_unsteered", "")
+
+
+def test_a_controller_that_errs_as_it_gets_halfway_is_scored_not_steered():
+    _, old = steer_blocks(0)
 
     async def move_and_fail(cell):
-        await toward(target)(cell)
+        await approach(old, 0.6)(cell)
         return "error"
 
     row, controller = evaluate_one([idle, move_and_fail], condition="steer", n=None)
@@ -846,15 +1021,22 @@ def test_a_controller_that_errs_as_the_arm_first_moves_is_scored_not_steered():
     assert (row["ended"], row["error"], row["success"]) == ("controller_error", "", False)
 
 
+@pytest.mark.parametrize("state, ended", [("error", "controller_error"), ("running", "error")])
+def test_a_refused_steering_instruction_is_scored_only_if_the_controller_has_errored(state, ended):
+    _, old = steer_blocks(0)
+    row, _ = evaluate_one([approach(old, 0.6)], condition="steer", n=None, instruction_fails=state)
+    assert (row["ended"], row["steered"], row["success"]) == (ended, False, False)
+    assert bool(row["error"]) == (state == "running")
+
+
 def test_a_grasp_before_the_steering_is_an_error_not_a_score():
-    (target,), _, _ = evaluate.episode_spec(0, "steer", None)
-    cell = Cell()
+    target, _ = steer_blocks(0)
 
     async def snatch(cell):
         cell.move_tool([v * 1000 for v in cell.positions[target]])
         await cell.grab()
 
-    row, controller = evaluate_one([snatch, over_bin, release, idle, idle], condition="steer", n=None, cell=cell)
+    row, controller = evaluate_one([snatch, over_bin, release, idle, idle], condition="steer", n=None)
     assert not controller.sent("set_instruction")
     assert row["success"] is False and "before the steering" in row["error"]
 
@@ -923,7 +1105,7 @@ def test_the_package_keeps_each_seeds_latest_successful_episode(tmp_path):
         ("episode", pa.string()), ("kind", pa.string()), ("text", pa.string()), ("start_time", stamp),
         ("end_time", stamp), ("camera", pa.string()), ("source", pa.string())]
     assert spans["camera"].null_count == spans.num_rows
-    assert set(spans["source"].to_pylist()) == {"sim-scripted-expert"}
+    assert set(spans["source"].to_pylist()) == {"script"}
     assert spans["start_time"][0].value == 1_700_000_000_000_000
     words = pq.read_table(out / "task_paraphrases.parquet")
     assert [(f.name, f.type) for f in words.schema] == [("task", pa.string()), ("text", pa.string())]
@@ -1014,22 +1196,47 @@ def test_report_splits_by_condition_and_length_and_leaves_errors_out():
             result("b", 3, True)]
     text = report.report(rows)
     (one,) = cells(text, "seen", "1", "a")
-    assert one[0] == "2/3" and one[2] == "2/3" and one[-1] == "1"
+    assert one[0] == "2/3" and one[2] == "2/3" and one[-1] == "2"  # a rerun that worked still counts
     assert cells(text, "seen", "2", "a")[0][0] == "0/1" and cells(text, "seen", "2", "a")[0][2] == "0/2"
     assert cells(text, "held_out", "2", "a")[0][0] == "1/1"
     assert cells(text, "seen", "all", "a")[0][0] == "2/4"
     assert cells(text, "seen", "all", "a vs b") == []  # their only shared seed errored for a
 
 
-def test_report_names_self_driven_runs_and_counts_steering_picks():
-    rows = [result("f", 0, False, condition="steer", order=("blue",), picked="red", steered=True),
-            result("f", 1, True, condition="steer", order=("green",), picked="green", steered=True),
-            # picked the block it was never told about: chance, not steering
-            result("f", 2, False, condition="steer", order=("red",), picked="red", steered=False)]
+def test_report_names_self_driven_runs_and_counts_unsteered_ones():
+    rows = [result("f", 0, False, condition="steer", steered=True, picked="red", ended="mistake"),
+            result("f", 1, True, condition="steer", steered=True, picked="red", ended="success"),
+            result("f", 2, False, condition="steer", steered=False, picked=None, ended="timeout_unsteered")]
     rows.append(result("f", 0, True) | {"self_driven": True})
     text = report.report(rows)
-    assert cells(text, "steer", "all", "f")[0][3] == "1/3"
-    assert cells(text, "seen", "all", "f (self-driven)")[0][3] == "-"
+    header = next(line for line in text.splitlines() if line.startswith("| condition"))
+    assert "picked" not in header and "not steered" in header
+    (steer,) = cells(text, "steer", "all", "f")
+    assert (steer[0], steer[2], steer[4]) == ("1/3", "-", "1")  # nothing is binned, so no blocks placed
+    (plain,) = cells(text, "seen", "all", "f (self-driven)")
+    assert (plain[2], plain[4]) == ("1/1", "-")
+
+
+def test_report_counts_runs_that_ended_in_a_controller_error():
+    rows = [result("a", 0, False, ended="controller_error"), result("a", 1, False, ended="timeout"),
+            result("a", 2, True, ended="success")]
+    (one,) = cells(report.report(rows), "seen", "all", "a")
+    assert one[0] == "1/3" and one[3] == "1"
+
+
+def test_report_shows_the_regime_and_starved_ticks_of_each_policy():
+    def with_telemetry(controller, seed, seen, fraction, starved):
+        return result(controller, seed, True) | {
+            "sequential_seen": seen, "sequential_fraction": fraction, "starved_ticks": starved}
+
+    rows = [with_telemetry("a", 0, True, 0.5, 4), with_telemetry("a", 1, False, 0.0, 0),
+            result("a", 2, True),  # written before these were recorded
+            with_telemetry("b", 0, None, None, None), result("b", 1, True)]
+    text = report.report(rows)
+    header = [c.strip() for c in text.splitlines()[0].strip("|").split("|")]
+    assert header[-3:] == ["sequential regime", "starved ticks per run", "errors"]
+    assert cells(text, "seen", "all", "a")[0][-3:-1] == ["1/2 runs, 25% of polls (1 unknown)", "2.0 (1 unknown)"]
+    assert cells(text, "seen", "all", "b")[0][-3:-1] == ["unknown", "unknown"]
 
 
 def test_report_warns_when_a_run_mixes_orders_on_one_seed():

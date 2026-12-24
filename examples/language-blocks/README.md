@@ -31,11 +31,30 @@ consecutive seeds the orders' counts differ by at most one.
 | `seen` | the 11 training orders | canonical |
 | `wording` | the 11 training orders | a held-out wording |
 | `held_out` | the 4 held-out orders | canonical |
-| `steer` | the 3 single blocks | another block is named at `start`; once the tool has moved 20 mm, `set_instruction` names the scored one |
+| `steer` | the 3 single blocks | another block is named at `start`, then `set_instruction` sends `pick up the <colour> block` (see [Steering](#steering)) |
 
-An eval run ends at success, at the first block binned out of order, or after **30 s per block** (30, 60 or 90 s),
-counted from the controller reporting `running` (about twice what the expert takes). A block counts only once the
-gripper has let go of it.
+An eval run ends at success, at the first mistake, or after **30 s per block** (30, 60 or 90 s), counted from the
+controller reporting `running` (about twice what the expert takes). Except under `steer`, success is the order's
+blocks in the bin, a mistake is a block binned out of order, and a block counts only once the gripper has let go of
+it.
+
+### Steering
+
+The run starts with `put the <first> block in the bin`. When the tool's horizontal distance to that block's starting
+place falls below half what it was at home, and before anything has been grasped, `set_instruction` sends
+`pick up the <other> block`, the subtask the policies train on. Success is the new block being the first one lifted;
+lifting another first is a mistake. The run ends at that lift, and what is in the bin does not matter. A run that
+reaches the limit without ever getting halfway is a failure with `ended` `timeout_unsteered`.
+
+### How a run ends
+
+| `ended` | |
+|---|---|
+| `success`, `mistake`, `timeout` | as above |
+| `timeout_unsteered` | `steer` only: the limit came before the instruction could be sent |
+| `no_subtask` | self-driven: the policy's first subtask was empty. A failure |
+| `controller_error` | the controller stopped with an error once running. A failure; `report.py` counts these, so look for an infrastructure fault before blaming the policy |
+| `error` | the run says nothing about the policy (an RPC failed, the controller never got going, a grasp came before the steering instruction). Not scored; run the command again |
 
 ## Runbook
 
@@ -49,20 +68,65 @@ label times come from its clock and frame times from viam-server's.
 | Expert check | `uv run python examples/language-blocks/expert.py --seeds 0-4 --no-capture` |
 | Demos | `uv run python examples/language-blocks/expert.py --seeds 0-599 --per-order 28` (308 episodes). A rerun skips recorded seeds |
 | Labels | `uv run python examples/language-blocks/package_labels.py examples/language-blocks/episodes.jsonl examples/language-blocks/labels` |
-| Dataset | A sequence dataset of exactly the sequences whose `episode:` tag is in `labels/episodes.txt` |
-| Upload labels | `tar -czf language-labels.tar.gz -C examples/language-blocks/labels .`, then `viam packages upload --org-id=<org-id> --name=language-blocks-labels --version=1 --type=ml_model --path=language-labels.tar.gz` |
+| Dataset | [A sequence dataset from `labels/episodes.txt`](#dataset) |
+| Upload labels | `tar -czf language-labels.tar.gz -C examples/language-blocks/labels .`, then `viam packages upload --org-id=<org-id> --name=language-blocks-labels --version=1 --type=ml_model --model-framework=unspecified --model-type=unspecified --path=language-labels.tar.gz` |
 | Ceiling | `expert.py --seeds 10000-10049 --no-capture`, and again with `--condition held_out` |
 | Baseline check | `eval.py --controller language-pi05 --condition seen --blocks 1 --seeds 6000-6019`: go on at 10 of 20 |
 | Evaluate | For each controller: `eval.py --controller <name> --condition seen`, then `wording`, then `held_out`; add `--self-driven` for FineART-VLA |
 | Steering | `eval.py --controller language-fineart --condition steer --self-driven` |
-| Subtask probe | `expert.py --seeds 5000-5021 --probe language-fineart-policy` |
+| Subtask probe | `expert.py --seeds 5000-5021 --probe language-fineart-policy`: the share over `probe.jsonl`, successful expert episodes only, an empty subtask counting as a miss. A probed seed is not repeated |
 | Report | `uv run python examples/language-blocks/report.py examples/language-blocks/{eval-*,ceiling}.jsonl` |
 
 Run one controller at a time. `eval.py` skips seeds already in its file unless they errored, so move
-`eval-<controller>-*.jsonl` away before measuring a retrained model. An `error` row is a run that says nothing
-about the policy (an RPC failed, the controller never got going); run the command again to redo those. A
-controller that fails once it is running is the policy's result and is kept. `report.py` counts seeds 10000-10049;
-pass `--seeds 6000-6019` for the baseline check.
+`eval-<controller>-*.jsonl` away before measuring a retrained model. `report.py` counts seeds 10000-10049; pass
+`--seeds 6000-6019` for the baseline check. Its `errors` column counts every attempt that ended in `error`, those
+a rerun has since replaced included.
+
+The report also gives each policy's `sequential regime` and `starved ticks per run`, from the controller's
+`status`. A self-driven policy shares its GPU between subtasks and actions, which can push the controller into
+`sequential`, where the arm pauses between chunks: that costs it time against the 30 s per block that the other
+policies don't pay. If it shows up, raise the controller's `subtask_interval_s`. `unknown` means the value was not
+recorded, not that it was zero.
+
+### Dataset
+
+The training dataset holds the sequences tagged with the episodes in `labels/episodes.txt`, and no others. Create
+it, then add them by tag. This takes an API key for the organization, not the machine's:
+
+```sh
+viam dataset create --org-id=<org-id> --name=language-blocks --type=sequence   # prints the dataset's id
+
+VIAM_ORG_ID=<org-id> DATASET_ID=<dataset-id> VIAM_ORG_API_KEY_ID=<key-id> VIAM_ORG_API_KEY=<key> \
+uv run python - <<'EOF'
+import asyncio, os
+from pathlib import Path
+from viam.app.viam_client import ViamClient
+from viam.rpc.dial import DialOptions
+
+
+async def main():
+    wanted = set(Path("examples/language-blocks/labels/episodes.txt").read_text().split())
+    app = await ViamClient.create_from_dial_options(
+        DialOptions.with_api_key(os.environ["VIAM_ORG_API_KEY"], os.environ["VIAM_ORG_API_KEY_ID"]))
+    found, token = {}, None
+    while True:
+        page, token = await app.data_client.list_sequences(os.environ["VIAM_ORG_ID"], page_token=token, page_size=100)
+        found |= {tag: s.id for s in page for tag in s.sequence_tags if tag in wanted}
+        if not token:
+            break
+    if wanted - set(found):
+        raise SystemExit(f"not found (still syncing?): {sorted(wanted - set(found))}")
+    await app.data_client.add_sequences_to_dataset(os.environ["DATASET_ID"], list(found.values()))
+    print(f"added {len(found)} sequences")
+    app.close()
+
+
+asyncio.run(main())
+EOF
+```
+
+Submit a job with `--labels` on a new dataset first. It stops at a sequence that has no labels, such as a failed
+episode; a job without `--labels` would train on it without a word.
 
 ## Training
 

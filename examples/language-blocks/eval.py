@@ -3,8 +3,8 @@
 Usage: uv run python examples/language-blocks/eval.py <address> <key-id> <key> --controller <name>
        --condition seen|wording|held_out|steer [--blocks 1|2|3] [--self-driven] [--seeds 10000-10049]
 
-Per seed: reset and lay out the blocks, start the controller, watch the bin until success, the first mistake or
-the time limit, stop. Appends to eval-<controller>-<condition>.jsonl next to this script; seeds already there
+Per seed: reset and lay out the blocks, start the controller, watch until success, the first mistake or the time
+limit, stop. Appends to eval-<controller>-<condition>.jsonl next to this script; seeds already there
 without an error are skipped. The address and keys can also come from VIAM_ADDRESS, VIAM_API_KEY_ID and
 VIAM_API_KEY."""
 
@@ -33,7 +33,7 @@ READY_S = 180.0  # for the policy to load and, self-driven, write its first subt
 POLL_S = 0.1
 RPC_S = 10.0  # a hung call fails the seed instead of the whole run
 REST_S = 1.0  # watched after the stop, for a released block to land
-STEER_AFTER_MM = 20.0  # the tool this far from home: the run is under way
+STEER_AT = 0.5  # steer once this fraction of the horizontal way to the first-named block is left
 
 
 class RunError(Exception):
@@ -68,16 +68,26 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
     motion = MotionClient.from_robot(robot, "builtin")
     controller = GenericService.from_robot(robot, controller_name)
     referee = b.Referee(order)
+    tool = None  # mm, read when steering
     row = {"controller": controller_name, "condition": condition, "self_driven": self_driven, "blocks": len(order),
            "seed": seed, "order": list(order), "task": task, "success": False, "correct": 0, "ended": "error",
-           "seconds": 0.0, "error": "", "last_error": "", "subtask_failures": 0}
+           "seconds": 0.0, "error": "", "last_error": "", "subtask_failures": 0,
+           # the controller's own timing over the run; None: not reported
+           "sequential_seen": None, "sequential_fraction": None, "starved_ticks": None}
+    regimes: list[str] = []  # one per status poll while running
     if steer:
         row |= {"from_task": first, "steered": False, "picked": None}
+        named = next(c for c in b.COLOURS if b.task_text((c,)) == first)
+        block = b.layout(seed)[named][:2]
     running_at = None
 
     async def watch() -> bool:
+        nonlocal tool
         positions, holding = await bounded(b.look(world, gripper))
-        referee.see(positions, holding)
+        if steer:
+            pose = (await bounded(motion.get_pose("pick-gripper", "world"))).pose
+            tool = pose.x, pose.y, pose.z
+        referee.see(positions, holding, tool)
         return holding
 
     try:
@@ -98,28 +108,46 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
             now = clock.monotonic()
             if running_at is None and state == "running":
                 running_at = now
+            if state == "running" and status.get("regime"):
+                regimes.append(status["regime"])
+            if running_at is not None and "starved_ticks" in status:  # start resets the count
+                row["starved_ticks"] = int(status["starved_ticks"])
             holding = await watch()
             if steer and not row["steered"] and state == "running":
                 if holding:
                     raise RunError("the gripper held a block before the steering instruction")
-                tool = (await bounded(motion.get_pose("pick-gripper", "world"))).pose
-                if math.dist((tool.x, tool.y, tool.z), (home.x, home.y, home.z)) > STEER_AFTER_MM:
-                    await bounded(controller.do_command({"command": "set_instruction", "text": task}))
-                    row["steered"] = True
-            if referee.score.success:
+                if math.dist(tool[:2], block) < STEER_AT * math.dist((home.x, home.y), block):
+                    try:
+                        await bounded(controller.do_command(
+                            {"command": "set_instruction", "text": b.pick_text(order[0])}))
+                        row["steered"] = True
+                    except Exception:  # refused because the run just failed is the run's outcome
+                        status = await bounded(controller.do_command({"command": "status"}))
+                        if status.get("state") != "error":
+                            raise
+                        state, row["last_error"] = "error", b.scrub(status.get("last_error", ""), args)
+            # steering is scored on the block lifted, everything else on the bin
+            if steer and referee.picked is not None:
+                row["ended"] = "success" if referee.picked == order[0] else "mistake"
+            elif not steer and referee.score.success:
                 row["ended"] = "success"
-            elif referee.score.failed:
+            elif not steer and referee.score.failed:
                 row["ended"] = "mistake"
             elif state == "error":
-                if running_at is None:
+                if running_at is not None:
+                    row["ended"] = "controller_error"
+                # a policy that wrote no first subtask failed the task; anything else never tested it
+                elif ("first subtask prediction failed" in row["last_error"]
+                      and b.empty_subtask(row["last_error"])):
+                    row["ended"] = "no_subtask"
+                else:
                     raise RunError(f"controller never ran: {row['last_error']}")
-                row["ended"] = "controller_error"
             elif state not in ("waiting_for_policy", "running"):
                 raise RunError(f"the controller is {state}: something else stopped it")
             elif running_at is None and now - began > READY_S:
                 raise RunError(f"the controller was not running after {READY_S:.0f} s")
             elif running_at is not None and now - running_at >= LIMIT_PER_BLOCK_S * len(order):
-                row["ended"] = "timeout"
+                row["ended"] = "timeout_unsteered" if steer and not row["steered"] else "timeout"
             else:
                 continue
             break
@@ -141,8 +169,14 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
                 await watch()
         except Exception as e:
             row["error"], row["ended"] = b.scrub(e, args), "error"
+    if regimes:
+        row["sequential_seen"] = "sequential" in regimes
+        row["sequential_fraction"] = round(regimes.count("sequential") / len(regimes), 3)
     row["correct"] = referee.score.correct
-    row["success"] = not row["error"] and referee.score.success and (not steer or row["steered"])
+    done = row["steered"] and referee.picked == order[0] if steer else referee.score.success
+    row["success"] = not row["error"] and done
+    if row["success"]:  # it can land after the limit, while the arm is stopping
+        row["ended"] = "success"
     if steer:
         row["picked"] = referee.picked
     return row

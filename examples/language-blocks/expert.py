@@ -8,7 +8,8 @@ Run it on the machine that runs viam-server: the labels are timed by this proces
 viam-server's. The address and keys can also come from VIAM_ADDRESS, VIAM_API_KEY_ID and VIAM_API_KEY.
 
 Captured runs append to episodes.jsonl, --no-capture runs (the ceiling) to ceiling.jsonl and --probe runs to
-probe.jsonl, all next to this script."""
+probe.jsonl, all next to this script. The probe's share is over every seed in probe.jsonl for that policy and
+condition where the expert succeeded: a failed episode's labels don't describe what the cameras saw."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ import traceback
 import uuid
 from pathlib import Path
 
+import numpy as np
 from google.protobuf import json_format
 from PIL import Image
 from viam.components.arm import Arm
@@ -43,6 +45,36 @@ TAIL_TICKS = 5  # held still and still recorded, so the last span has frames
 REST_S = 1.0  # watched after the arm stops, for the last block to land
 
 
+def bilinear(arr: np.ndarray, out_h: int, out_w: int) -> np.ndarray:
+    """vla:controller's resample (its _bilinear_no_antialias): torch's bilinear, not PIL's, which low-pass
+    filters first."""
+
+    def coords(n_out: int, n_in: int) -> np.ndarray:
+        return np.clip((np.arange(n_out) + 0.5) * (n_in / n_out) - 0.5, 0.0, None)
+
+    in_h, in_w = arr.shape[:2]
+    y, x = coords(out_h, in_h), coords(out_w, in_w)
+    y0, x0 = np.floor(y).astype(np.intp), np.floor(x).astype(np.intp)
+    y1, x1 = np.minimum(y0 + 1, in_h - 1), np.minimum(x0 + 1, in_w - 1)
+    wy, wx = (y - y0)[:, None, None], (x - x0)[None, :, None]
+    src = arr.astype(np.float32)
+    top = src[y0][:, x0] * (1.0 - wx) + src[y0][:, x1] * wx
+    bottom = src[y1][:, x0] * (1.0 - wx) + src[y1][:, x1] * wx
+    return np.clip(np.rint(top * (1.0 - wy) + bottom * wy), 0, 255).astype(np.uint8)
+
+
+def resize_with_pad(arr: np.ndarray, height: int, width: int) -> np.ndarray:
+    """vla:controller's "pad" fit: keep the aspect ratio, black on the left and top."""
+    h, w = arr.shape[:2]
+    if (h, w) == (height, width):
+        return arr
+    ratio = max(w / width, h / height)
+    new_h, new_w = max(1, int(h / ratio)), max(1, int(w / ratio))
+    out = np.zeros((height, width, arr.shape[2]), dtype=np.uint8)
+    out[height - new_h:, width - new_w:] = bilinear(arr, new_h, new_w)
+    return out
+
+
 async def start_probe(robot, name: str):
     """A function that asks the policy for its next subtask from the live cameras and state."""
     policy = GenericService.from_robot(robot, name)
@@ -58,13 +90,9 @@ async def start_probe(robot, name: str):
     async def picture(camera, size) -> dict:
         image = viam_to_pil_image((await camera.get_images())[0][0]).convert("RGB")
         height, width = size
-        # the controller's "pad" fit: keep the aspect ratio, black on the left and top
-        ratio = max(image.width / width, image.height / height)
-        scaled = image.resize((round(image.width / ratio), round(image.height / ratio)), Image.BILINEAR)
-        out = Image.new("RGB", (width, height))
-        out.paste(scaled, (width - scaled.width, height - scaled.height))
         data = io.BytesIO()
-        out.save(data, format="JPEG", quality=90)
+        fitted = resize_with_pad(np.asarray(image, dtype=np.uint8), height, width)
+        Image.fromarray(fitted).save(data, format="JPEG", quality=90)
         return {"encoding": "jpeg", "data": base64.b64encode(data.getvalue()).decode("ascii"),
                 "height": height, "width": width, "channels": 3}
 
@@ -83,9 +111,11 @@ async def start_probe(robot, name: str):
 async def probe_sample(ask, args, goal: str, t: float, label: str, samples: list[dict]) -> None:
     try:
         said = await asyncio.wait_for(ask(goal), 30.0)
-    except Exception as e:  # a lost sample is noted, not fatal
-        samples.append({"t": t, "label": label, "error": b.scrub(e, args)})
-        return
+    except Exception as e:
+        if not b.empty_subtask(str(e)):  # a lost sample is noted, not fatal
+            samples.append({"t": t, "label": label, "error": b.scrub(e, args)})
+            return
+        said = ""  # the policy's own answer: a miss
     samples.append({"t": t, "label": label, "said": said,
                     "match": said.strip().rstrip(".").lower() == label})
 
@@ -160,8 +190,17 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, clock: 
            "spans": [{"kind": s.kind, "text": s.text, "start": wall(s.start_s), "end": wall(s.end_s)}
                      for s in spans]}
     if ask:
-        row["samples"] = samples
+        row |= {"policy": args.probe, "samples": samples}
     return row
+
+
+def probe_score(rows: list[dict], policy: str, condition: str) -> str:
+    mine = [r for r in rows if (r["policy"], r["condition"]) == (policy, condition)]
+    samples = [s for r in mine if r["success"] for s in r["samples"]]
+    matches = [s["match"] for s in samples if "match" in s]
+    return (f"{policy}: {sum(matches)}/{len(matches)} subtasks matched the label; "
+            f"{len(samples) - len(matches)} sample(s) lost to other errors; "
+            f"{sum(not r['success'] for r in mine)} seed(s) left out where the expert failed")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -196,7 +235,6 @@ async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) ->
     orders = b.orders_for(args.condition, args.blocks)
     ask = await start_probe(robot, args.probe) if args.probe else None
     wins = n = 0
-    matches: list[bool] = []
     for seed in b.seeds(args.seeds):
         order = b.order_for(seed, orders)
         rows = b.read_rows(out)
@@ -207,6 +245,11 @@ async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) ->
                 continue
             if args.per_order is not None and sum(tuple(r["order"]) == order for r in done.values()) >= args.per_order:
                 continue
+        elif args.probe:
+            if any((r["policy"], r["condition"], r["seed"]) == (args.probe, args.condition, seed) for r in rows):
+                print(f"seed {seed}: already probed, skipped (move probe.jsonl away for a retrained model)",
+                      flush=True)
+                continue
         elif args.no_capture and any(
                 (r["seed"], r["condition"], r["task"]) == (seed, args.condition, b.task_text(order)) for r in rows):
             print(f"seed {seed}: already measured, skipped", flush=True)  # a failure too: no second chances
@@ -214,7 +257,6 @@ async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) ->
         row = await episode(robot, args, seed, order, capture, clock, ask)
         b.append_row(out, row)
         wins, n = wins + row["success"], n + 1
-        matches += [s["match"] for s in row.get("samples", []) if "match" in s]
         print(f"seed {seed}: {'ok' if row['success'] else 'FAIL'} {' '.join(order)} ({row['seconds']} s)", flush=True)
     print(f"expert: {wins}/{n}")
     if args.per_order is not None:
@@ -222,7 +264,7 @@ async def run(robot, args: argparse.Namespace, out_dir: Path, clock: b.Clock) ->
         print("recorded per order: " + ", ".join(
             f"{' '.join(o)} {sum(tuple(r['order']) == o for r in done)}" for o in orders))
     if args.probe:
-        print(f"{args.probe}: {sum(matches)}/{len(matches)} subtasks matched the label")
+        print(probe_score(b.read_rows(out), args.probe, args.condition))
 
 
 async def main() -> None:

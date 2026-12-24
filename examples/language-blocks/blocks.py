@@ -102,6 +102,16 @@ def task_text(order: Order) -> str:
     return f"put the {first} block in the bin" + "".join(f", then the {c} block" for c in rest)
 
 
+def pick_text(colour: str) -> str:
+    """The subtask for going to get a block."""
+    return f"pick up the {colour} block"
+
+
+def empty_subtask(message: str) -> bool:
+    """Whether vla's policy or controller is saying the policy wrote nothing when asked for a subtask."""
+    return "generated an empty subtask" in message or "returned an empty" in message
+
+
 def layout(seed: int) -> dict[str, tuple[float, float, float]]:
     """Each colour's starting x mm, y mm and yaw degrees."""
     rng = random.Random(seed)
@@ -193,7 +203,7 @@ def plan(order: Order, seed: int, home: Point) -> tuple[Track, list[Span]]:
         start = track.t
         track.move(above, yaw, DOWN_MM_S)
         label("motion", "move up", start)
-        label("subtask", f"pick up the {colour} block", subtask)
+        label("subtask", pick_text(colour), subtask)
         subtask = track.t
 
         bx, by = BIN_MM[0] + sx, BIN_MM[1] + sy
@@ -273,10 +283,13 @@ class Referee:
         self.picked: str | None = None  # the first block lifted
         self._was_holding = False
 
-    def see(self, positions: Mapping[str, Sequence[float]], holding: bool) -> None:
+    def see(self, positions: Mapping[str, Sequence[float]], holding: bool, tool: Point | None = None) -> None:
+        """positions in metres; tool (mm) tells two raised blocks apart."""
         if holding:
             if self.picked is None:
                 up = [c for c, p in positions.items() if p[2] * 1000 > LIFTED_MM]
+                if len(up) > 1 and tool is not None:
+                    up = [min(up, key=lambda c: math.dist([v * 1000 for v in positions[c]], tool))]
                 self.picked = up[0] if len(up) == 1 else None
         # two readings in a row: a grasp's contacts can drop out for one while the block is carried
         elif not self._was_holding:

@@ -6,7 +6,10 @@ Usage: uv run python examples/language-blocks/report.py examples/language-blocks
 Only runs on --seeds count, the evaluation seeds unless given: the baseline check writes to the same files.
 
 A run is a controller, "(self-driven)" if so, or the expert. Runs with an error say nothing about the policy:
-they are left out and counted. A trial is a seed and its order; its latest run without an error counts."""
+they are left out, and every such attempt is counted. A trial is a seed and its order; its latest run without an
+error counts. "controller errors" are scored failures where the controller stopped with an error mid-run. In the
+"sequential" regime the arm waits at rest between chunks: the column gives the runs that were ever in it and the
+mean share of their status polls that were."""
 
 from __future__ import annotations
 
@@ -35,17 +38,36 @@ def mcnemar(only_a: int, only_b: int) -> float:
     return min(1.0, 2 * sum(math.comb(n, i) for i in range(min(only_a, only_b) + 1)) / 2**n)
 
 
+def timing(good: list[dict]) -> tuple[str, str]:
+    """The sequential regime and starved ticks cells. A run without a value is unknown, never zero."""
+
+    def said(key: str, text) -> str:
+        known = [r for r in good if r.get(key) is not None]
+        if not known:
+            return "unknown"
+        missing = len(good) - len(known)
+        return text(known) + (f" ({missing} unknown)" if missing else "")
+
+    return (said("sequential_seen", lambda k: f"{sum(r['sequential_seen'] for r in k)}/{len(k)} runs, "
+                 f"{sum(r['sequential_fraction'] for r in k) / len(k):.0%} of polls"),
+            said("starved_ticks", lambda k: f"{sum(r['starved_ticks'] for r in k) / len(k):.1f}"))
+
+
 def report(rows: list[dict]) -> str:
     trials: dict[tuple, dict] = {}  # (condition, run, seed, order) -> row
+    attempts: list[tuple] = []  # the trial of every row with an error
     for row in rows:
         run = row["controller"] + (" (self-driven)" if row["self_driven"] else "")
         key = row["condition"], run, row["seed"], tuple(row["order"])
+        if row["error"]:
+            attempts.append(key)
         if not row["error"] or key not in trials or trials[key]["error"]:
             trials[key] = row
     conditions = sorted({k[0] for k in trials})
     runs = sorted({k[1] for k in trials})
-    success = ["| condition | blocks | run | success | rate (95% CI) | blocks placed | new block picked | errors |",
-               "|---|---|---|---|---|---|---|---|"]
+    header = ("condition", "blocks", "run", "success", "rate (95% CI)", "blocks placed", "controller errors",
+              "not steered", "sequential regime", "starved ticks per run", "errors")
+    success = [f"| {' | '.join(header)} |", "|---" * len(header) + "|"]
     paired = ["| condition | blocks | runs | pairs | first only | second only | McNemar p |",
               "|---|---|---|---|---|---|---|"]
     for condition, length in itertools.product(conditions, (1, 2, 3, None)):
@@ -59,15 +81,19 @@ def report(rows: list[dict]) -> str:
             good = [r for r in mine if not r["error"]]
             scored[run] = {(r["seed"], tuple(r["order"])): r["success"] for r in good}
             wins, n = sum(r["success"] for r in good), len(good)
-            rate, placed, picked = "-", "-", "-"
+            steer = condition == "steer"
+            rate, placed = "-", "-"
             if n:
                 low, high = wilson(wins, n)
                 rate = f"{wins / n:.0%} ({low * 100:.0f}-{high * 100:.0f}%)"
-                placed = f"{sum(r['correct'] for r in good)}/{sum(len(r['order']) for r in good)}"
-                if condition == "steer" and all("picked" in r for r in good):
-                    picked = f"{sum(r['steered'] and r['picked'] == r['order'][0] for r in good)}/{n}"
-            success.append(f"| {condition} | {blocks} | {run} | {wins}/{n} | {rate} | {placed} | {picked} "
-                           f"| {len(mine) - n} |")
+                if not steer:  # a steering run ends at the lift: nothing is placed
+                    placed = f"{sum(r['correct'] for r in good)}/{sum(len(r['order']) for r in good)}"
+            crashed = sum(r.get("ended") == "controller_error" for r in good)
+            unsteered = sum(r.get("ended") == "timeout_unsteered" for r in good) if steer else "-"
+            errors = sum(k[:2] == (condition, run) and length in (None, len(k[3])) for k in attempts)
+            sequential, starved = timing(good)
+            success.append(f"| {condition} | {blocks} | {run} | {wins}/{n} | {rate} | {placed} | {crashed} "
+                           f"| {unsteered} | {sequential} | {starved} | {errors} |")
         for first, second in itertools.combinations(scored, 2):
             shared = scored[first].keys() & scored[second].keys()
             if not shared:
