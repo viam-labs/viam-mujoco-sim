@@ -1,16 +1,27 @@
 """examples/language-blocks: the orders, layouts, wordings, the expert's planned motion, the scoring and the
 scene config."""
 
+import asyncio
 import importlib.util
 import itertools
 import json
 import math
+import os
 import sys
+import uuid
 from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from conftest import example_path
+from PIL import Image
 from test_parcel_sort import MODELS, component
+from viam.media.utils.pil import pil_to_viam_image
+from viam.media.video import CameraMimeType
+from viam.proto.common import Pose
 
 from mujoco_module.models.camera import MujocoCamera
 
@@ -27,6 +38,8 @@ def load(name):
 
 
 blocks, wordings = load("blocks"), load("wordings")
+expert, evaluate = load("expert"), load("eval")
+packaging, report = load("package_labels"), load("report")
 
 
 # -- tasks and seeds ----------------------------------------------------------------
@@ -322,3 +335,715 @@ def test_scene_config():
     assert controlled == captured == wanted
     gripper = items["pick-gripper"]["service_configs"][0]["attributes"]["capture_methods"][0]
     assert gripper["additional_params"] == {"docommand_input": {"get": True}}
+
+
+# -- the live scripts, against fake robot resources -----------------------------------
+
+
+class FakeClock:
+    """Time moves only when something sleeps or a fake takes time."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def monotonic(self):
+        return self.t
+
+    def time(self):
+        return 1_700_000_000.0 + self.t
+
+    async def sleep(self, seconds):
+        self.t += max(seconds, 0.0)
+
+
+class Cell:
+    """The world, gripper, motion, arm, cameras and capture sensor in one: a closed gripper at a block holds
+    it, the block follows the tool, and an opened one drops it where it is."""
+
+    def __init__(self, clock=None):
+        self.clock = clock or FakeClock()
+        self.positions = {c: [0.71, -0.18, 0.03] for c in blocks.COLOURS}
+        self.tool = list(HOME)
+        self.closed = False
+        self.held = None
+        self.log = []  # capture and teleop commands, with the time
+        self.move_takes = lambda n: 0.0
+        self.moves = 0
+        self.fail_move_at = None
+        self.resources = {}
+
+    def get_component(self, name):
+        return self.resources.get(name.name, self)
+
+    get_service = get_component
+
+    # world
+    async def do_command(self, command, **kwargs):
+        verb = command.get("command")
+        if verb == "reset":
+            self.tool, self.closed, self.held = list(HOME), False, None
+        elif verb == "set_prop_pose":
+            self.positions[command["prop"].removesuffix("-block")] = list(command["position"])
+        elif verb == "get_prop_pose":
+            return {"pose": {"position": list(self.positions[command["prop"].removesuffix("-block")])}}
+        elif "start_capture" in command or "stop_capture" in command:
+            self.log.append(("start_capture" if "start_capture" in command else "stop_capture",
+                             self.clock.time(), command))
+        elif "teleop_stop" in command:
+            self.log.append(("teleop_stop", self.clock.time(), command))
+        elif "teleop_start" in command:
+            self.log.append(("teleop_start", self.clock.time(), command))
+        elif "teleop_move" in command:
+            self.moves += 1
+            if self.moves == self.fail_move_at:
+                raise RuntimeError("teleop fell over")
+            self.log.append(("teleop_move", self.clock.time(), command))
+            pose = json.loads(command["teleop_move"])["pose"]
+            self.move_tool([pose.get(k, 0.0) for k in "xyz"])
+            self.clock.t += self.move_takes(self.moves)
+        elif command.get("get"):
+            return {"position": 0.0 if self.closed else 100.0}
+        return {}
+
+    def move_tool(self, point):
+        self.tool = list(point)
+        if self.held:
+            self.positions[self.held] = [point[0] / 1000, point[1] / 1000, (point[2] - 5) / 1000]
+
+    # gripper
+    async def grab(self, **kwargs):
+        self.closed = True
+        for colour, p in self.positions.items():
+            if math.dist([v * 1000 for v in p], self.tool) < 10:
+                self.held = colour
+        return True
+
+    async def open(self, **kwargs):
+        if self.held:
+            x, y, _ = self.positions[self.held]
+            self.positions[self.held] = [x, y, 0.035]
+        self.closed, self.held = False, None
+
+    async def is_holding_something(self, **kwargs):
+        return SimpleNamespace(is_holding_something=self.held is not None)
+
+    # motion
+    async def get_pose(self, component, frame, **kwargs):
+        x, y, z = self.tool
+        return SimpleNamespace(pose=Pose(x=x, y=y, z=z, o_z=-1, theta=180))
+
+    # arm
+    async def get_joint_positions(self, **kwargs):
+        return SimpleNamespace(values=[0.0, -90.0, 90.0, -90.0, -90.0, 0.0])
+
+    # camera
+    async def get_images(self, **kwargs):
+        return [pil_to_viam_image(Image.new("RGB", (640, 480)), CameraMimeType.JPEG)], None
+
+
+def lines(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def expert_args(*extra):
+    return expert.parse_args(["addr", "id", "sekrit", *extra])
+
+
+def run_expert(cell, out, *extra):
+    asyncio.run(expert.run(cell, expert_args(*extra), out, cell.clock))
+
+
+# -- expert.py ------------------------------------------------------------------------
+
+
+def test_capture_records_tags_spans_and_success(tmp_path):
+    cell = Cell()
+    run_expert(cell, tmp_path, "--seeds", "3-4")
+    rows = lines(tmp_path / "episodes.jsonl")
+    starts = [c for c in cell.log if c[0] == "start_capture"]
+    assert len(rows) == len(starts) == 2
+    for row, (_, _, command), seed in zip(rows, starts, (3, 4)):
+        order = blocks.order_for(seed, blocks.TRAIN_ORDERS)
+        assert (row["seed"], tuple(row["order"]), row["task"]) == (seed, order, blocks.task_text(order))
+        assert row["success"] is True and row["correct"] == len(order)
+        assert row["episode"].startswith("episode:")
+        uuid.UUID(row["episode"].removeprefix("episode:"))
+        assert command["tags"] == [f"cmd:{row['task']}", f"seed:{seed}", row["episode"]]
+        assert command["frequency_hz"] == 10
+    assert rows[0]["episode"] != rows[1]["episode"]
+    text = (tmp_path / "episodes.jsonl").read_text()
+    assert "sekrit" not in text and "addr" not in text
+
+
+def test_spans_take_their_times_from_the_ticks_sent_and_cover_the_capture(tmp_path):
+    cell = Cell()
+    cell.move_takes = lambda n: 0.35 if n % 7 == 0 else 0.0  # ticks that fall behind the plan
+    run_expert(cell, tmp_path, "--seeds", "7")
+    (row,) = lines(tmp_path / "episodes.jsonl")
+    order = blocks.order_for(7, blocks.TRAIN_ORDERS)
+    track, planned = blocks.plan(order, 7, HOME)
+    start = next(t for verb, t, _ in cell.log if verb == "start_capture")
+    stop = next(t for verb, t, _ in cell.log if verb == "stop_capture")
+    sent = [t for verb, t, _ in cell.log if verb == "teleop_move"]
+    assert row["sequence_window"] == [start, stop]
+    assert stop - start > track.t + 1  # the slow ticks really stretched it
+    for kind in ("subtask", "motion"):
+        got = [s for s in row["spans"] if s["kind"] == kind]
+        want = [s for s in planned if s.kind == kind]
+        assert [s["text"] for s in got] == [s.text for s in want]
+        assert got[0]["start"] == start and got[-1]["end"] == stop
+        assert all(a["end"] == b["start"] for a, b in itertools.pairwise(got))
+        for g, w in zip(got[1:], want[1:]):
+            assert g["start"] == sent[round(w.start_s * 10)]
+    assert min(b - a for a, b in itertools.pairwise(sent)) >= 0.1 - 1e-6  # late ticks don't come in bursts
+
+
+def test_an_exception_still_stops_capture_and_teleop(tmp_path):
+    cell = Cell()
+    cell.fail_move_at = 20
+    with pytest.raises(RuntimeError, match="fell over"):
+        run_expert(cell, tmp_path, "--seeds", "0")
+    assert [c[0] for c in cell.log][-2:] == ["stop_capture", "teleop_stop"]
+    assert not (tmp_path / "episodes.jsonl").exists()
+
+
+@pytest.mark.parametrize("seeds", ["5000", "4990-5000", "6019", "10049", "0-20000"])
+def test_capture_refuses_probe_baseline_and_evaluation_seeds(seeds):
+    with pytest.raises(SystemExit):
+        expert_args("--seeds", seeds)
+    assert expert_args("--seeds", seeds, "--no-capture").seeds == seeds
+
+
+def test_capture_refuses_held_out_orders():
+    with pytest.raises(SystemExit):
+        expert_args("--seeds", "0", "--condition", "held_out")
+    assert expert_args("--seeds", "0", "--condition", "held_out", "--no-capture").no_capture
+
+
+def test_per_order_stops_each_order_and_counts_earlier_rows(tmp_path, capsys):
+    orders = blocks.orders_for("seen", 1)
+    out = tmp_path / "episodes.jsonl"
+    earlier = {"seed": 100, "order": list(orders[0]), "success": True}
+    failed = {"seed": 101, "order": list(orders[1]), "success": False}
+    out.write_text(json.dumps(earlier) + "\n" + json.dumps(failed) + "\n")
+    run_expert(Cell(), tmp_path, "--seeds", "0-14", "--blocks", "1", "--per-order", "2")
+    new = lines(out)[2:]
+    assert Counter(tuple(r["order"]) for r in new) == {orders[0]: 1, orders[1]: 2, orders[2]: 2}
+    assert f"recorded per order: {orders[0][0]} 2, {orders[1][0]} 2, {orders[2][0]} 2" in capsys.readouterr().out
+
+
+def test_a_recorded_seed_is_not_recorded_again(tmp_path):
+    run_expert(Cell(), tmp_path, "--seeds", "0-1")
+    run_expert(Cell(), tmp_path, "--seeds", "0-2")
+    assert [r["seed"] for r in lines(tmp_path / "episodes.jsonl")] == [0, 1, 2]
+
+
+def test_the_ceiling_run_captures_nothing_and_keeps_to_its_own_file(tmp_path):
+    cell = Cell()
+    run_expert(cell, tmp_path, "--seeds", "10000-10001", "--no-capture", "--condition", "held_out")
+    run_expert(cell, tmp_path, "--seeds", "10000-10001", "--no-capture", "--condition", "held_out")
+    assert not (tmp_path / "episodes.jsonl").exists()
+    assert not any(c[0].endswith("capture") for c in cell.log)
+    rows = lines(tmp_path / "ceiling.jsonl")
+    assert [r["seed"] for r in rows] == [10000, 10001]
+    held = blocks.orders_for("held_out")
+    for r in rows:
+        assert (r["controller"], r["condition"], r["sequence_window"]) == ("expert", "held_out", None)
+        assert tuple(r["order"]) == blocks.order_for(r["seed"], held)
+        assert r["blocks"] == len(r["order"]) and r["success"]
+
+
+class FakePolicy:
+    def __init__(self, cell):
+        self.cell, self.asked = cell, []
+
+    async def do_command(self, command, **kwargs):
+        if command["command"] == "specs":
+            return {"image_feature_keys": ["observation.images.scene_cam", "observation.images.wrist_cam"],
+                    "preprocess_image_size": [224, 224], "input_features": {}}
+        self.asked.append((self.cell.clock.time(), command))
+        return {"text": "Pick up the red block."}
+
+
+def test_the_probe_asks_once_a_second_and_compares_with_the_current_label(tmp_path):
+    cell = Cell()
+    policy = cell.resources["pol"] = FakePolicy(cell)
+    run_expert(cell, tmp_path, "--seeds", "5000", "--probe", "pol")
+    assert not any(c[0].endswith("capture") for c in cell.log)
+    (row,) = lines(tmp_path / "probe.jsonl")
+    samples = row["samples"]
+    order = blocks.order_for(5000, blocks.TRAIN_ORDERS)
+    track, spans = blocks.plan(order, 5000, HOME)
+    assert len(samples) == int(track.t) + 1 == len(policy.asked)
+    subtasks = [s for s in spans if s.kind == "subtask"]
+    for i, sample in enumerate(samples):
+        label = next((s.text for s in subtasks if s.start_s <= i < s.end_s), subtasks[-1].text)
+        assert sample["label"] == label and sample["said"] == "Pick up the red block."
+        assert sample["match"] == (label == "pick up the red block")
+    command = policy.asked[0][1]
+    assert command["command"] == "next_subtask" and command["goal"] == blocks.task_text(order)
+    assert set(command["images"]) == {"observation.images.scene_cam", "observation.images.wrist_cam"}
+    image = command["images"]["observation.images.scene_cam"]
+    assert (image["height"], image["width"], image["encoding"]) == (224, 224, "jpeg")
+    assert command["state"]["values"] == [0.0, -90.0, 90.0, -90.0, -90.0, 0.0, 0.0]  # the gripper: 0 = open
+
+
+def test_keys_come_from_the_environment_and_never_reach_an_error(monkeypatch):
+    for name, value in (("VIAM_ADDRESS", "host.example"), ("VIAM_API_KEY_ID", "kid"), ("VIAM_API_KEY", "s3cret")):
+        monkeypatch.setenv(name, value)
+    args = expert.parse_args(["--seeds", "0"])
+    assert (args.address, args.key_id, args.key) == ("host.example", "kid", "s3cret")
+    assert expert.b.scrub(RuntimeError("s3cret kid at host.example"), args) == (
+        "RuntimeError: <redacted> <redacted> at <redacted>")
+
+
+def test_a_malformed_key_id_is_not_printed():
+    args = expert.parse_args(["host.example", "not-a-uuid", "s3cret", "--seeds", "0"])
+    with pytest.raises(SystemExit) as stopped:
+        asyncio.run(expert.b.connect(args))
+    message = str(stopped.value)
+    assert "could not connect" in message and "not-a-uuid" not in message and "s3cret" not in message
+
+
+# -- release and scoring --------------------------------------------------------------
+
+
+def see(referee, *samples):
+    for positions, holding in samples:
+        referee.see(positions, holding)
+
+
+def red_at(position):
+    return {"red": position, "green": on_table(), "blue": on_table()}
+
+
+def test_a_block_held_in_the_bin_does_not_count():
+    referee = blocks.Referee(("red",))
+    see(referee, (red_at(on_table()), False), (red_at(on_table()), True), (red_at(in_bin()), True),
+        (red_at(in_bin()), True), (red_at(on_table()), True), (red_at(on_table()), False),
+        (red_at(on_table()), False))
+    assert (referee.score.success, referee.score.correct, referee.score.failed) == (False, 0, False)
+
+
+def test_a_released_block_counts_and_one_dropped_grasp_reading_does_not():
+    referee = blocks.Referee(("red",))
+    see(referee, (red_at(in_bin()), True), (red_at(in_bin()), False), (red_at(in_bin()), True))
+    assert referee.score.correct == 0
+    see(referee, (red_at(in_bin()), False), (red_at(in_bin()), False))
+    assert referee.score.success
+
+
+def test_the_referee_says_which_block_was_lifted_first():
+    referee = blocks.Referee(("blue",))
+    lifted = {"red": on_table(), "green": [0.45, 0.0, 0.2], "blue": on_table()}
+    see(referee, ({c: on_table() for c in blocks.COLOURS}, True), (lifted, True))
+    see(referee, ({"red": [0.45, 0.0, 0.2], "green": on_table(), "blue": on_table()}, True))
+    assert referee.picked == "green"
+
+
+# -- eval.py --------------------------------------------------------------------------
+
+
+def test_orders_are_balanced_and_shared_between_expert_and_eval():
+    for condition, n in itertools.product(("seen", "wording", "held_out", "steer"), (None, 1, 2, 3)):
+        if (condition == "held_out" and n == 1) or (condition == "steer" and n in (2, 3)):
+            with pytest.raises(ValueError):
+                blocks.orders_for(condition, n)
+            continue
+        orders = blocks.orders_for(condition, n)
+        counts = Counter(evaluate.episode_spec(seed, condition, n)[0] for seed in blocks.seeds(blocks.EVAL_SEEDS))
+        assert set(counts) == set(orders) and max(counts.values()) - min(counts.values()) <= 1
+        ceiling = "held_out" if condition == "held_out" else "seen"
+        expert_orders = blocks.orders_for(ceiling, 1 if condition == "steer" else n)
+        for seed in blocks.seeds(blocks.EVAL_SEEDS):
+            assert evaluate.episode_spec(seed, condition, n)[0] == blocks.order_for(seed, expert_orders)
+
+
+def test_the_condition_picks_the_orders_and_the_wording():
+    assert set(blocks.orders_for("held_out")) == blocks.HELD_OUT
+    assert blocks.orders_for("held_out") == [o for o in blocks.ORDERS if o in blocks.HELD_OUT]  # not set order
+    assert blocks.orders_for("seen") == blocks.orders_for("wording") == blocks.TRAIN_ORDERS
+    used = set()
+    for seed in range(110):
+        for condition in ("seen", "held_out"):
+            order, task, first = evaluate.episode_spec(seed, condition, None)
+            assert task == first == blocks.task_text(order)
+        order, task, first = evaluate.episode_spec(seed, "wording", None)
+        assert task == first and task in wordings.held_out_wordings(order)
+        used.add((order, task))
+        order, task, first = evaluate.episode_spec(seed, "steer", None)
+        assert len(order) == 1 and task == blocks.task_text(order)
+        assert first in [blocks.task_text((c,)) for c in blocks.COLOURS if c != order[0]]
+    assert len(used) == 55  # every order meets every held-out wording
+
+
+class FakeController:
+    """Each status call after `start` plays the next step of a script on the cell."""
+
+    def __init__(self, cell, script=(), states=()):
+        self.cell, self.script_for = cell, script
+        self.states = states  # status states before "running"
+        self.commands = []
+        self.fail_start = ()  # start call numbers that raise
+        self.fail_stop = False
+        self.starts = 0
+
+    async def do_command(self, command, **kwargs):
+        self.commands.append((self.cell.clock.time(), dict(command)))
+        verb = command["command"]
+        if verb == "start":
+            self.starts += 1
+            if self.starts in self.fail_start:
+                raise RuntimeError("no such service at addr")
+            self.steps = iter(self.script_for(command["task"]) if callable(self.script_for) else self.script_for)
+            self.pending = list(self.states)
+        if verb == "stop" and self.starts and self.fail_stop:
+            raise RuntimeError("stop timed out")
+        if verb != "status":
+            return {"ok": True}
+        if self.pending:
+            state = self.pending.pop(0)
+        else:
+            step = next(self.steps, None)
+            state = (await step(self.cell)) if step else None
+            state = state or "running"
+        return {"state": state, "last_error": "boom at addr" if state == "error" else "", "subtask_failures": 0}
+
+    def sent(self, verb):
+        return [(t, c) for t, c in self.commands if c["command"] == verb]
+
+
+def toward(colour, dz=30.0):
+    async def step(cell):
+        x, y, z = (v * 1000 for v in cell.positions[colour])
+        cell.move_tool((x, y, z + 5))
+
+    return step
+
+
+async def grab(cell):
+    await cell.grab()
+
+
+async def release(cell):
+    await cell.open()
+
+
+async def over_bin(cell):
+    cell.move_tool((*blocks.BIN_MM, 200.0))
+
+
+async def dip(cell):
+    cell.move_tool((*blocks.BIN_MM, 40.0))
+
+
+async def idle(cell):
+    pass
+
+
+async def error(cell):
+    return "error"
+
+
+def carry(colour):
+    return [toward(colour), grab, over_bin, release, idle, idle]
+
+
+def evaluate_one(script, seed=0, condition="seen", n=1, cell=None, self_driven=False, states=()):
+    cell = cell or Cell()
+    controller = cell.resources["ctl"] = FakeController(cell, script, states)
+    args = SimpleNamespace(address="addr", key_id="kid", key="sekrit")
+    row = asyncio.run(evaluate.episode(cell, "ctl", seed, condition, n, self_driven, cell.clock, args))
+    return row, controller
+
+
+def test_eval_scores_a_good_run_and_always_stops():
+    order, task, _ = evaluate.episode_spec(2, "seen", 2)
+    row, controller = evaluate_one([s for c in order for s in carry(c)], seed=2, n=2)
+    assert (row["success"], row["correct"], row["ended"], row["error"]) == (True, 2, "success", "")
+    assert (row["controller"], row["condition"], row["blocks"], row["seed"], row["task"]) == ("ctl", "seen", 2, 2, task)
+    assert row["order"] == list(order) and row["self_driven"] is False
+    verbs = [c["command"] for _, c in controller.commands]
+    assert verbs[-1] == "stop" and controller.sent("start")[0][1] == {"command": "start", "task": task}
+
+
+def test_a_policy_that_dips_a_block_in_the_bin_and_lifts_it_out_does_not_score():
+    (colour,), _, _ = evaluate.episode_spec(0, "seen", 1)
+    row, _ = evaluate_one([toward(colour), grab, over_bin, dip, idle, idle, over_bin, toward(colour), idle])
+    assert (row["success"], row["correct"], row["ended"]) == (False, 0, "timeout")
+
+
+def test_eval_ends_at_the_first_mistake():
+    (colour,), _, _ = evaluate.episode_spec(0, "seen", 1)
+    wrong = next(c for c in blocks.COLOURS if c != colour)
+    row, _ = evaluate_one([*carry(wrong), *carry(colour)])
+    assert (row["success"], row["correct"], row["ended"]) == (False, 0, "mistake")
+    assert row["seconds"] < 2
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_the_time_limit_grows_with_the_blocks_and_counts_from_running(n):
+    row, controller = evaluate_one([], n=n, states=["waiting_for_policy"] * 400)
+    assert (row["success"], row["ended"], row["error"]) == (False, "timeout", "")
+    assert row["seconds"] == pytest.approx(30 * n, abs=0.5)
+    assert controller.sent("stop")[-1][0] - controller.sent("start")[0][0] > 40 + 30 * n - 1
+
+
+def test_a_controller_error_is_the_runs_outcome_only_once_it_was_running():
+    row, _ = evaluate_one([idle, error])
+    assert (row["ended"], row["error"], row["success"]) == ("controller_error", "", False)
+    assert row["last_error"] == "boom at <redacted>"
+    row, controller = evaluate_one([], states=["waiting_for_policy", "error"])
+    assert row["ended"] == "error" and row["error"] == "controller never ran: boom at <redacted>"
+    assert controller.commands[-1][1]["command"] == "stop"
+
+
+def test_a_policy_that_never_gets_ready_is_an_error():
+    row, controller = evaluate_one([], states=["waiting_for_policy"] * 10_000)
+    assert row["ended"] == "error" and "not running" in row["error"]
+    assert controller.commands[-1][1]["command"] == "stop"
+
+
+def test_self_driven_is_passed_on():
+    row, controller = evaluate_one([], self_driven=True, states=["error"])
+    assert controller.sent("start")[0][1]["self_driven"] is True and row["self_driven"] is True
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_steer_renames_the_block_after_motion_and_before_the_grasp_and_scores_it(seed):
+    (target,), task, first = evaluate.episode_spec(seed, "steer", None)
+    grabbed = []
+
+    async def note(cell):
+        grabbed.append(cell.clock.time())
+        await cell.grab()
+
+    script = [idle, idle, toward(target), idle, idle, toward(target), note, over_bin, release, idle, idle]
+    row, controller = evaluate_one(script, seed=seed, condition="steer", n=None)
+    ((at, command),) = controller.sent("set_instruction")
+    assert command["text"] == task and controller.sent("start")[0][1]["task"] == first
+    assert controller.sent("start")[0][0] + 0.25 < at < grabbed[0]  # only once the arm moved
+    assert (row["success"], row["steered"], row["picked"]) == (True, True, target)
+    assert (row["order"], row["task"], row["from_task"]) == ([target], task, first)
+
+
+def test_steer_scores_the_new_block_not_the_first_one_named():
+    _, _, first = evaluate.episode_spec(0, "steer", None)
+    old = next(c for c in blocks.COLOURS if blocks.task_text((c,)) == first)
+    row, _ = evaluate_one([toward(old), idle, *carry(old)], condition="steer", n=None)
+    assert (row["success"], row["picked"], row["ended"]) == (False, old, "mistake")
+
+
+def test_a_controller_that_errs_as_the_arm_first_moves_is_scored_not_steered():
+    (target,), _, _ = evaluate.episode_spec(0, "steer", None)
+
+    async def move_and_fail(cell):
+        await toward(target)(cell)
+        return "error"
+
+    row, controller = evaluate_one([idle, move_and_fail], condition="steer", n=None)
+    assert not controller.sent("set_instruction")
+    assert (row["ended"], row["error"], row["success"]) == ("controller_error", "", False)
+
+
+def test_a_grasp_before_the_steering_is_an_error_not_a_score():
+    (target,), _, _ = evaluate.episode_spec(0, "steer", None)
+    cell = Cell()
+
+    async def snatch(cell):
+        cell.move_tool([v * 1000 for v in cell.positions[target]])
+        await cell.grab()
+
+    row, controller = evaluate_one([snatch, over_bin, release, idle, idle], condition="steer", n=None, cell=cell)
+    assert not controller.sent("set_instruction")
+    assert row["success"] is False and "before the steering" in row["error"]
+
+
+def test_one_failed_run_does_not_stop_the_rest_and_only_errors_are_rerun(tmp_path):
+    cell = Cell()
+    controller = cell.resources["ctl"] = FakeController(cell)
+    controller.fail_start = (2,)
+    args = evaluate.parse_args(["addr", "kid", "sekrit", "--controller", "ctl", "--condition", "seen",
+                                "--blocks", "1", "--seeds", "10000-10002"])
+    asyncio.run(evaluate.run(cell, args, tmp_path, cell.clock))
+    path = tmp_path / "eval-ctl-seen.jsonl"
+    rows = lines(path)
+    assert [(r["seed"], r["ended"]) for r in rows] == [(10000, "timeout"), (10001, "error"), (10002, "timeout")]
+    assert rows[1]["error"] == "RuntimeError: no such service at <redacted>"
+    assert len(controller.sent("stop")) >= 3
+    assert "sekrit" not in path.read_text() and "addr" not in path.read_text()
+    asyncio.run(evaluate.run(cell, args, tmp_path, cell.clock))
+    assert [r["seed"] for r in lines(path)[3:]] == [10001]
+
+
+def test_a_run_that_could_not_be_stopped_is_an_error():
+    (colour,), _, _ = evaluate.episode_spec(0, "seen", 1)
+    cell = Cell()
+    controller = cell.resources["ctl"] = FakeController(cell, carry(colour))
+    controller.fail_stop = True
+    args = SimpleNamespace(address="addr", key_id="kid", key="sekrit")
+    row = asyncio.run(evaluate.episode(cell, "ctl", 0, "seen", 1, False, cell.clock, args))
+    assert row["success"] is False and row["error"] == "stop failed: RuntimeError: stop timed out"
+
+
+def test_eval_arguments():
+    args = evaluate.parse_args(["a", "i", "k", "--controller", "c", "--condition", "steer"])
+    assert args.seeds == blocks.EVAL_SEEDS and args.self_driven is False
+    for bad in (["--condition", "held_out", "--blocks", "1"], ["--condition", "steer", "--blocks", "2"]):
+        with pytest.raises(SystemExit):
+            evaluate.parse_args(["a", "i", "k", "--controller", "c", *bad])
+
+
+# -- package_labels.py -----------------------------------------------------------------
+
+
+def episode_row(seed, tag, success=True, order=("red",), start=1_700_000_000.0):
+    spans = [{"kind": "subtask", "text": "pick up the red block", "start": start, "end": start + 1.0},
+             {"kind": "subtask", "text": "put the red block in the bin", "start": start + 1.0, "end": start + 2.0},
+             {"kind": "motion", "text": "move down", "start": start, "end": start + 2.0}]
+    return {"episode": f"episode:{tag}", "seed": seed, "order": list(order), "task": blocks.task_text(order),
+            "success": success, "sequence_window": [start, start + 2.0], "spans": spans}
+
+
+def write_rows(path, *rows):
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return path
+
+
+def test_the_package_keeps_each_seeds_latest_successful_episode(tmp_path):
+    episodes = write_rows(tmp_path / "episodes.jsonl", episode_row(0, "a"), episode_row(1, "b", success=False),
+                          episode_row(0, "c"), episode_row(2, "d"), episode_row(2, "e", success=False))
+    out = tmp_path / "labels"
+    packaging.package(episodes, out)
+    assert (out / "episodes.txt").read_text().split() == ["episode:c", "episode:d"]
+    spans = pq.read_table(out / "sequence_annotations.parquet")
+    assert Counter(spans["episode"].to_pylist()) == {"episode:c": 3, "episode:d": 3}
+    stamp = pa.timestamp("us", tz="UTC")
+    assert [(f.name, f.type) for f in spans.schema] == [
+        ("episode", pa.string()), ("kind", pa.string()), ("text", pa.string()), ("start_time", stamp),
+        ("end_time", stamp), ("camera", pa.string()), ("source", pa.string())]
+    assert spans["camera"].null_count == spans.num_rows
+    assert set(spans["source"].to_pylist()) == {"sim-scripted-expert"}
+    assert spans["start_time"][0].value == 1_700_000_000_000_000
+    words = pq.read_table(out / "task_paraphrases.parquet")
+    assert [(f.name, f.type) for f in words.schema] == [("task", pa.string()), ("text", pa.string())]
+    pairs = set(zip(words["task"].to_pylist(), words["text"].to_pylist()))
+    assert pairs == {(blocks.task_text(o), t) for o in blocks.TRAIN_ORDERS for t in wordings.train_wordings(o)}
+    said = {t for o in blocks.ORDERS for t in wordings.held_out_wordings(o)}
+    assert not said & {t for _, t in pairs}
+
+
+def test_the_package_refuses_a_held_out_order_and_an_empty_one(tmp_path):
+    held = write_rows(tmp_path / "held.jsonl", episode_row(0, "a", order=("blue", "red")))
+    with pytest.raises(SystemExit, match="held-out"):
+        packaging.package(held, tmp_path / "out")
+    failed = write_rows(tmp_path / "failed.jsonl", episode_row(0, "a", success=False))
+    with pytest.raises(SystemExit, match="no successful"):
+        packaging.package(failed, tmp_path / "out")
+
+
+def train_labels():
+    """TRAIN's label loader, from LEROBOT_TRAINING_DIR or a checkout beside this one."""
+    here = Path(__file__).resolve().parents[1]
+    root = os.environ.get("LEROBOT_TRAINING_DIR") or here.parent / "viam-lerobot-training" / "lerobot-training"
+    path = Path(root) / "model" / "labels.py"
+    if not path.exists():
+        pytest.skip("no lerobot-training checkout beside this one (set LEROBOT_TRAINING_DIR)")
+    spec = importlib.util.spec_from_file_location("train_labels", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_training_script_reads_the_experts_own_labels(tmp_path):
+    labels = train_labels()
+    cell = Cell()
+    run_expert(cell, tmp_path, "--seeds", "7")
+    packaging.package(tmp_path / "episodes.jsonl", tmp_path / "labels")
+    spans, paraphrases = labels.load_package(tmp_path / "labels")
+    (row,) = lines(tmp_path / "episodes.jsonl")
+    start, stop = row["sequence_window"]
+    ticks = [start + 0.3 + i / 10 for i in range(int((stop - start) * 10) + 1)]  # capture lags both ways
+    joined = labels.join(spans, [("s1", [row["episode"]], ticks)])[0]
+    assert {r.kind for r in joined} == {"subtask", "motion"} and len(joined) == len(row["spans"])
+    assert joined[0].frame == 0
+    assert row["task"] in labels.wordings(paraphrases, [row["task"]])
+
+
+# -- report.py -------------------------------------------------------------------------
+
+
+def result(controller, seed, success, condition="seen", order=("red",), error="", **extra):
+    return {"controller": controller, "condition": condition, "seed": seed, "order": list(order),
+            "blocks": len(order), "success": success, "correct": len(order) if success else 0, "error": error,
+            "self_driven": False, **extra}
+
+
+def test_wilson_and_mcnemar():
+    assert report.wilson(10, 20) == pytest.approx((0.2993, 0.7007), abs=1e-4)
+    assert report.wilson(0, 10) == pytest.approx((0.0, 0.2775), abs=1e-4)
+    assert report.wilson(50, 50)[1] == pytest.approx(1.0)
+    assert report.mcnemar(10, 2) == pytest.approx(158 / 4096)
+    assert report.mcnemar(2, 10) == report.mcnemar(10, 2)
+    assert report.mcnemar(0, 0) == report.mcnemar(3, 3) == 1.0
+
+
+def cells(table, *first):
+    """The cells of the rows of a Markdown table that start with `first`."""
+    found = [[c.strip() for c in line.strip("|").split("|")] for line in table.splitlines() if line.startswith("|")]
+    return [row[len(first):] for row in found if row[: len(first)] == list(first)]
+
+
+def test_report_pairs_fifty_seeds():
+    rows = []
+    for seed in range(50):
+        rows.append(result("a", seed, seed < 40))  # 40/50
+        rows.append(result("b", seed, 10 <= seed < 40 or seed in (40, 41)))  # a alone 10, b alone 2
+    text = report.report(rows)
+    assert cells(text, "seen", "all", "a")[0][:2] == ["40/50", "80% (67-89%)"]
+    assert cells(text, "seen", "all", "a vs b") == [["50", "10", "2", "0.039"]]
+
+
+def test_report_splits_by_condition_and_length_and_leaves_errors_out():
+    rows = [result("a", 0, True), result("a", 1, False, order=("red", "blue")),
+            result("a", 2, True, condition="held_out", order=("blue", "red")),
+            result("a", 3, False, error="RuntimeError: dropped"),
+            result("a", 4, False, error="RuntimeError: dropped"), result("a", 4, True),  # rerun
+            result("a", 0, False, order=("green",)),  # same seed, another task: another trial
+            result("b", 3, True)]
+    text = report.report(rows)
+    (one,) = cells(text, "seen", "1", "a")
+    assert one[0] == "2/3" and one[2] == "2/3" and one[-1] == "1"
+    assert cells(text, "seen", "2", "a")[0][0] == "0/1" and cells(text, "seen", "2", "a")[0][2] == "0/2"
+    assert cells(text, "held_out", "2", "a")[0][0] == "1/1"
+    assert cells(text, "seen", "all", "a")[0][0] == "2/4"
+    assert cells(text, "seen", "all", "a vs b") == []  # their only shared seed errored for a
+
+
+def test_report_names_self_driven_runs_and_counts_steering_picks():
+    rows = [result("f", 0, False, condition="steer", order=("blue",), picked="red", steered=True),
+            result("f", 1, True, condition="steer", order=("green",), picked="green", steered=True),
+            # picked the block it was never told about: chance, not steering
+            result("f", 2, False, condition="steer", order=("red",), picked="red", steered=False)]
+    rows.append(result("f", 0, True) | {"self_driven": True})
+    text = report.report(rows)
+    assert cells(text, "steer", "all", "f")[0][3] == "1/3"
+    assert cells(text, "seen", "all", "f (self-driven)")[0][3] == "-"
+
+
+def test_report_warns_when_a_run_mixes_orders_on_one_seed():
+    rows = [result("a", 0, True), result("a", 0, False, order=("green",)), result("b", 0, True)]
+    warnings = [line for line in report.report(rows).splitlines() if line.startswith("Warning")]
+    assert len(warnings) == 1 and "a" in warnings[0] and "seen" in warnings[0]
+
+
+def test_report_reads_files_and_refuses_demos(tmp_path, capsys):
+    path = write_rows(tmp_path / "eval-a-seen.jsonl", result("a", 10000, True), result("a", 6000, False))
+    report.main([str(path)])  # the baseline check's runs, in the same file, stay out of the results
+    out = capsys.readouterr().out
+    assert cells(out, "seen", "all", "a")[0][0] == "1/1" and "1 run(s) outside seeds 10000-10049" in out
+    report.main([str(path), "--seeds", "6000-6019"])
+    assert cells(capsys.readouterr().out, "seen", "all", "a")[0][0] == "0/1"
+    with pytest.raises(SystemExit, match="not an evaluation"):
+        report.main([str(write_rows(tmp_path / "episodes.jsonl", episode_row(0, "a")))])

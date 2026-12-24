@@ -1,5 +1,5 @@
 """Shared by the language-blocks scripts: the tasks, the block layouts, the expert's planned motion with its
-timed labels, and the scoring.
+timed labels, the scoring, and the little the live scripts have in common.
 
 World frame, mm. A UR5e with a 2F-85 puts 50 mm coloured blocks in one bin, in the order a sentence gives.
 A tool yaw is the heading of the tool's x axis, the one the jaws close along, from world +x, counterclockwise
@@ -8,11 +8,21 @@ position scale: 100 open, 0 closed."""
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 import itertools
+import json
+import logging
 import math
+import os
 import random
+import sys
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
+
+from viam.robot.client import RobotClient
 
 COLOURS = ("red", "green", "blue")
 PROPS = {c: f"{c}-block" for c in COLOURS}  # each block's prop name in language-blocks.json
@@ -51,6 +61,12 @@ YAW_DEG_S = 45.0
 SETTLE_S = 1.0  # before the jaws move: teleop converges on a pose behind the stream
 JAWS_S = 1.0
 
+# a block's centre above this (mm) has been picked up
+LIFTED_MM = TABLE_TOP_MM + BLOCK_MM + 5.0
+PLACE_Z_MM = TABLE_TOP_MM + BLOCK_MM / 2  # a block's centre when it stands on the table
+RESET_S = 0.5  # for the reset world to be read back
+SETTLE_SCENE_S = 1.0  # for the placed blocks to come to rest
+
 MOTIONS = ("move above the block", "move down", "close the gripper", "move up", "move over the bin",
            "open the gripper")
 
@@ -65,6 +81,20 @@ def seeds(spec: str) -> range:
 
 def order_for(seed: int, orders: list[Order]) -> Order:
     return orders[seed % len(orders)]
+
+
+def orders_for(condition: str, n_blocks: int | None = None) -> list[Order]:
+    """The orders an eval condition (seen, wording, held_out or steer) draws from, of one length if given.
+    Always in ORDERS' order, which order_for needs to agree between runs."""
+    if condition == "steer":  # one block: another is named first
+        n_blocks = 1 if n_blocks is None else n_blocks
+        if n_blocks != 1:
+            raise ValueError("steer is one block at a time")
+    pool = [o for o in ORDERS if o in HELD_OUT] if condition == "held_out" else TRAIN_ORDERS
+    orders = [o for o in pool if n_blocks in (None, len(o))]
+    if not orders:
+        raise ValueError(f"no {condition} order has {n_blocks} block(s)")
+    return orders
 
 
 def task_text(order: Order) -> str:
@@ -226,5 +256,108 @@ class OrderScore:
             self._failed = True
 
     @property
+    def failed(self) -> bool:
+        """A mistake was made: nothing later can make the run succeed."""
+        return self._failed
+
+    @property
     def success(self) -> bool:
         return not self._failed and self.correct == len(self.order) and self._binned == set(self.order)
+
+
+class Referee:
+    """An OrderScore fed only while the gripper holds nothing, so a block dipped in the bin doesn't count."""
+
+    def __init__(self, order: Order) -> None:
+        self.score = OrderScore(order)
+        self.picked: str | None = None  # the first block lifted
+        self._was_holding = False
+
+    def see(self, positions: Mapping[str, Sequence[float]], holding: bool) -> None:
+        if holding:
+            if self.picked is None:
+                up = [c for c, p in positions.items() if p[2] * 1000 > LIFTED_MM]
+                self.picked = up[0] if len(up) == 1 else None
+        # two readings in a row: a grasp's contacts can drop out for one while the block is carried
+        elif not self._was_holding:
+            self.score.update(binned(positions))
+        self._was_holding = holding
+
+
+# -- the live scripts ------------------------------------------------------------------
+
+
+class Clock:
+    """The scripts' time, so tests can run them without waiting."""
+
+    monotonic = staticmethod(time.monotonic)
+    time = staticmethod(time.time)
+    sleep = staticmethod(asyncio.sleep)
+
+
+async def look(world, gripper) -> tuple[dict[str, list[float]], bool]:
+    """(each block's position in metres, whether the gripper holds something), for Referee.see."""
+    replies = await asyncio.gather(
+        *(world.do_command({"command": "get_prop_pose", "prop": PROPS[c]}) for c in COLOURS))
+    # read after the positions, so a block released between the two reads was released where it was seen
+    holding = (await gripper.is_holding_something()).is_holding_something
+    return {c: list(r["pose"]["position"]) for c, r in zip(COLOURS, replies)}, holding
+
+
+async def reset_scene(world, gripper, motion, seed: int, clock: Clock):
+    """Reset, open the gripper and lay the seed's blocks out; returns the gripper's home pose. The motion
+    service must not be teleoperating."""
+    await world.do_command({"command": "reset"})
+    await gripper.open()
+    await clock.sleep(RESET_S)
+    for colour, (x, y, yaw) in layout(seed).items():
+        half = math.radians(yaw) / 2
+        await world.do_command({"command": "set_prop_pose", "prop": PROPS[colour],
+                                "position": [x / 1000, y / 1000, PLACE_Z_MM / 1000],
+                                "orientation_wxyz": [math.cos(half), 0.0, 0.0, math.sin(half)]})
+    await clock.sleep(SETTLE_SCENE_S)
+    return (await motion.get_pose("pick-gripper", "world")).pose
+
+
+def read_rows(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def append_row(path: Path, row: dict) -> None:
+    with path.open("a") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def latest_successes(rows: list[dict]) -> dict[int, dict]:
+    """seed -> its latest successful episode: the one that is trained on."""
+    return {r["seed"]: r for r in rows if r["success"]}
+
+
+def add_connection_args(parser: argparse.ArgumentParser) -> None:
+    for name, variable in (("address", "VIAM_ADDRESS"), ("key_id", "VIAM_API_KEY_ID"), ("key", "VIAM_API_KEY")):
+        parser.add_argument(name, nargs="?", default=os.environ.get(variable), help=f"or ${variable}")
+
+
+def check_connection_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if not (args.address and args.key_id and args.key):
+        parser.error("give <address> <key-id> <key>, or set VIAM_ADDRESS, VIAM_API_KEY_ID and VIAM_API_KEY")
+
+
+def scrub(error: object, args) -> str:
+    """An error's text without the machine's address or keys, which RPC errors can carry."""
+    text = f"{type(error).__name__}: {error}" if isinstance(error, BaseException) else str(error)
+    for secret in (args.key, args.key_id, args.address):
+        if secret:
+            text = text.replace(secret, "<redacted>")
+    return text
+
+
+async def connect(args: argparse.Namespace) -> RobotClient:
+    try:  # both calls can fail with the address or key id in the message
+        options = RobotClient.Options.with_api_key(api_key=args.key, api_key_id=args.key_id)
+        options.log_level = logging.ERROR  # the SDK logs the address at lower levels
+        return await RobotClient.at_address(args.address, options)
+    except Exception as e:  # a traceback would print the address
+        sys.exit(f"could not connect: {scrub(e, args)}")
