@@ -333,7 +333,7 @@ def stop_if_cancelled() -> None:
     """A cleanup call that fails raises its own error in place of the cancel (a signal or Ctrl-C) it was
     cleaning up for, so ask the task before starting anything more."""
     if asyncio.current_task().cancelling():
-        raise asyncio.CancelledError
+        raise asyncio.CancelledError from None  # the RPC error can name the machine
 
 
 def cancel_on_signals() -> list[str]:
