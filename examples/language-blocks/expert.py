@@ -156,6 +156,34 @@ async def probe_sample(ask, args, goal: str, t: float, label: str, samples: list
                     "match": said.strip().rstrip(".").lower() == label})
 
 
+async def tick_wait(due: float, clock: b.Clock) -> float:
+    """Sleeps until the tick after due, and says when that is. A late tick delays the rest; catching up in a
+    burst would squeeze the motion and its labels."""
+    due = max(due + 1 / FPS, clock.monotonic())
+    await clock.sleep(due - clock.monotonic())
+    return due
+
+
+def stream(motion, point: b.Point, yaw: float):
+    """The teleop call that sends the gripper to point, pointing down at yaw."""
+    x, y, z = point
+    pose = Pose(x=x, y=y, z=z, o_x=0, o_y=0, o_z=-1, theta=(180 - yaw) % 360)
+    return motion.do_command({"teleop_move": json_format.MessageToJson(
+        PoseInFrame(reference_frame="world", pose=pose)), "component_name": "pick-gripper"})
+
+
+async def go_to_start(motion, home: b.Point, track: b.Track, clock: b.Clock) -> None:
+    """Straight from home to the track's first knot over teleop, then held there."""
+    _, point, yaw, grip = track.knots[0]
+    there = b.Track([(0.0, home, b.HOME_YAW_DEG, grip)])
+    there.move(point, yaw)
+    there.hold(b.START_HOLD_S)
+    due = clock.monotonic()
+    for tick in range(round(there.t * FPS) + 1):
+        await b.bounded(stream(motion, *there.sample(tick / FPS)[:2]))
+        due = await tick_wait(due, clock)
+
+
 async def episode(robot, args, seed: int, order: b.Order, capture: bool, control: Capture, clock: b.Clock,
                   ask=None) -> dict:
     world = Generic.from_robot(robot, "sim-world")
@@ -165,7 +193,9 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, control
     await control.stop()  # left on by a run that was killed
     await b.bounded(motion.do_command({"teleop_stop": True}))  # a pipeline left by a stopped run
     home = await b.bounded(b.reset_scene(world, gripper, motion, seed, clock))
-    track, spans = b.plan(order, seed, (home.x, home.y, home.z))
+    at_home = (home.x, home.y, home.z)
+    # only demos are varied: the ceiling and the probe measure the plain plan
+    track, spans = b.plan(order, seed, at_home, varied=capture)
     task, tag = b.task_text(order), f"episode:{uuid.uuid4()}"
     referee = b.Referee(order)
     last = round(track.t * FPS)
@@ -178,16 +208,16 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, control
         req = MoveRequest(name="builtin", component_name="pick-gripper",
                           destination=PoseInFrame(reference_frame="world", pose=home))
         await b.bounded(motion.do_command({"teleop_start": json_format.MessageToJson(req)}))
+        if capture:  # not recorded, nor in the episode's times
+            await go_to_start(motion, at_home, track, clock)
         start = clock.time()
         if capture:
             await control.start([f"cmd:{task}", f"seed:{seed}", tag])
         due = clock.monotonic()
         for tick in range(last + 1 + TAIL_TICKS):
-            (x, y, z), yaw, wanted = track.sample(tick / FPS)
-            pose = Pose(x=x, y=y, z=z, o_x=0, o_y=0, o_z=-1, theta=(180 - yaw) % 360)
+            point, yaw, wanted = track.sample(tick / FPS)
             sent.append(clock.time())
-            calls = [motion.do_command({"teleop_move": json_format.MessageToJson(
-                PoseInFrame(reference_frame="world", pose=pose)), "component_name": "pick-gripper"})]
+            calls = [stream(motion, point, yaw)]
             if wanted != grip:
                 grip = wanted
                 calls.append(gripper.open() if wanted == b.OPEN else gripper.grab())
@@ -198,9 +228,7 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, control
                 t = tick / FPS
                 label = next((s.text for s in subtasks if s.start_s <= t < s.end_s), subtasks[-1].text)
                 asking = asyncio.create_task(probe_sample(ask, args, task, t, label, samples))
-            # a late tick delays the rest; catching up in a burst would squeeze the motion and its labels
-            due = max(due + 1 / FPS, clock.monotonic())
-            await clock.sleep(due - clock.monotonic())
+            due = await tick_wait(due, clock)
     except BaseException:
         if asking:
             asking.cancel()
@@ -223,7 +251,7 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, control
         return start if i == 0 else stop if i == last else sent[i]
 
     row = {"controller": "expert", "condition": args.condition, "self_driven": False, "blocks": len(order),
-           "episode": tag if capture else None, "seed": seed, "order": list(order), "task": task,
+           "episode": tag if capture else None, "seed": seed, "varied": capture, "order": list(order), "task": task,
            "success": referee.score.success, "correct": referee.score.correct, "error": "",
            "seconds": round(stop - start, 1), "planned_s": track.t,
            "sequence_window": [start, stop] if capture else None,

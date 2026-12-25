@@ -58,6 +58,15 @@ reaches the limit without ever getting halfway is a failure with `ended` `timeou
 | `wrong_block_unsteered` | `steer` only: a block other than the named one was lifted before the instruction could be sent. A failure |
 | `error` | the run says nothing about the policy (an RPC failed, the controller never got going, the named block was lifted before the steering instruction could be sent). Not scored; run the command again |
 
+## Demonstrations
+
+Recorded episodes vary how the arm reaches each block (`plan(..., varied=True)`): most start away from home, the
+descent can start as low as 100 mm, and half the approaches are bumped off course and recover. π0.5 trained on
+308 demos without this (every approach a straight line from home, low only over a block) scored 0/10 live, and
+parked 80 mm beside a block it went straight down, correcting about 10% of the offset. The ceiling and probe runs
+use the unvaried plan. Each row of `episodes.jsonl` says which it was in `varied`; a seed already there is not
+recorded again, so move an older file away before re-recording.
+
 ## Runbook
 
 The scripts take `<address> <key-id> <key>`, or read `VIAM_ADDRESS`, `VIAM_API_KEY_ID` and `VIAM_API_KEY`; they
@@ -188,7 +197,7 @@ The controller, with cameras in training order:
 ```json
 {"name": "language-fineart", "api": "rdk:service:generic", "model": "viam-labs:vla:controller",
  "attributes": {"policy_service": "language-fineart-policy", "arm": "pick-arm", "action_space": "joints",
-   "arm_write": "stream", "fps": 10,
+   "arm_write": "stream", "fps": 10, "stream_lead_s": 0.2,
    "cameras": {"observation.images.scene_cam": "scene-cam", "observation.images.wrist_cam": "wrist-cam"},
    "state_joint_indices": [0, 1, 2, 3, 4, 5],
    "gripper": {"type": "do_command", "name": "pick-gripper", "open_value": 100, "closed_value": 0,
@@ -199,5 +208,8 @@ The controller, with cameras in training order:
 value: the trained action is the next measured opening, so "closed" on a block is the 55 the block leaves the jaws
 at, and sent back as it is the block slips out. With squeeze 10, commands from about 56 to 66 no longer release a
 held block. Keep `open_value` and `closed_value`: they also scale the state.
+
+`stream_lead_s`: measured, the simulated arm reaches a streamed point 0.2 s after it is due, and without the lead
+the arm runs behind the plan and the gripper closes early. Use the same value for every policy.
 
 `language-pi05` and `language-pi05-para` are the same with their own names, policies and models.

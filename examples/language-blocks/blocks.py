@@ -62,6 +62,20 @@ YAW_DEG_S = 45.0
 SETTLE_S = 1.0  # before the jaws move: teleop converges on a pose behind the stream
 JAWS_S = 1.0
 
+# Demos only (plan's varied). Straight lines from one home, high until over a block, let a policy read the
+# target off the arm's position: pi0.5 trained on them scored 0/10, and did not correct when parked beside one.
+VARIED_START_P = 0.75  # so the arm is not always coming from home
+START_X_MM, START_Y_MM = (340.0, 660.0), (-260.0, 100.0)  # where it can come from: around the blocks
+START_Z_MM = (100.0, 330.0)  # low starts too: low and not over a block must happen
+LOW_MM = 100.0  # no lower until the descent: the blocks' tops are at 55 and the bin's rim at 85
+START_HOLD_S = 0.5  # held at a varied start before capture, so the arm is there and at rest
+VARIED_APPROACH_MM = (100.0, 230.0)  # where the descent starts, so the last move sideways is often low
+BUMP_P = 0.5  # of approaches pushed off course, to show the arm recovering
+BUMP_AT = (0.3, 0.9)  # how far along the approach: from early to nearly there
+BUMP_SIDE_MM = (40.0, 100.0)  # sideways: about the offsets a policy drifts by
+BUMP_Z_MM = (LOW_MM, 230.0)  # and up or down, often into the low band
+BUMP_SPEED_MM_S = 300.0  # twice the normal speed, so it reads as a push
+
 # a block's centre above this (mm) has been picked up
 LIFTED_MM = TABLE_TOP_MM + BLOCK_MM + 5.0
 PLACE_Z_MM = TABLE_TOP_MM + BLOCK_MM / 2  # a block's centre when it stands on the table
@@ -178,12 +192,32 @@ class Track:
         return prev[1], prev[2], prev[3]
 
 
-def plan(order: Order, seed: int, home: Point) -> tuple[Track, list[Span]]:
-    """One episode's motion from the tool point at the start (home, pointing down at HOME_YAW_DEG) over the
-    seed's layout, and its subtask and motion spans, each kind covering the whole track."""
+def _bump(track: Track, rng: random.Random, above: Point, yaw: float) -> None:
+    """Part of the way to above, a shove sideways and up or down; the caller then goes on to above."""
+    _, at, was, _ = track.knots[-1]
+    f = rng.uniform(*BUMP_AT)
+    x, y, z = (a + f * (b - a) for a, b in zip(at, above))
+    turned = was + f * (yaw - was)
+    track.move((x, y, z), turned)
+    heading, side = rng.uniform(0.0, math.tau), rng.uniform(*BUMP_SIDE_MM)
+    # clamped, never skipped: on the way from the bin or home this can be much further than side
+    x = min(max(x + side * math.cos(heading), START_X_MM[0]), START_X_MM[1])
+    y = min(max(y + side * math.sin(heading), START_Y_MM[0]), START_Y_MM[1])
+    track.move((x, y, rng.uniform(*BUMP_Z_MM)), turned, BUMP_SPEED_MM_S)
+
+
+def plan(order: Order, seed: int, home: Point, varied: bool = False) -> tuple[Track, list[Span]]:
+    """One episode's motion over the seed's layout, and its subtask and motion spans, each kind covering the
+    whole track. It starts at home, pointing down at HOME_YAW_DEG; varied (for demos) can start elsewhere,
+    come in low and be bumped off course, so the arm must be driven to the first knot beforehand."""
     blocks = layout(seed)
-    rng = random.Random(f"plan {seed}")  # a str seed, so the draws are independent of layout's
-    track = Track([(0.0, home, HOME_YAW_DEG, OPEN)])
+    # a str seed, so the draws are independent of layout's
+    rng = random.Random(f"{'varied' if varied else 'plan'} {seed}")
+    start_at, start_yaw = home, HOME_YAW_DEG
+    if varied and rng.random() < VARIED_START_P:
+        start_at = (rng.uniform(*START_X_MM), rng.uniform(*START_Y_MM), rng.uniform(*START_Z_MM))
+        start_yaw = rng.uniform(-MAX_YAW_DEG, MAX_YAW_DEG)
+    track = Track([(0.0, start_at, start_yaw, OPEN)])
     spans: list[Span] = []
 
     def label(kind: str, text: str, start: float) -> None:
@@ -192,9 +226,11 @@ def plan(order: Order, seed: int, home: Point) -> tuple[Track, list[Span]]:
     subtask = 0.0
     for colour, (sx, sy) in zip(order, SLOTS_MM):
         x, y, yaw = blocks[colour]
-        above = (x, y, rng.uniform(*APPROACH_MM))
+        above = (x, y, rng.uniform(*(VARIED_APPROACH_MM if varied else APPROACH_MM)))
 
         start = track.t
+        if varied and rng.random() < BUMP_P:
+            _bump(track, rng, above, yaw)
         track.move(above, yaw)
         label("motion", "move above the block", start)
         start = track.t
@@ -204,8 +240,10 @@ def plan(order: Order, seed: int, home: Point) -> tuple[Track, list[Span]]:
         start = track.t
         track.set_grip(CLOSED)
         label("motion", "close the gripper", start)
+        # a held block must clear the blocks and the rim, however low the approach was
+        lifted = (x, y, rng.uniform(*APPROACH_MM)) if varied else above
         start = track.t
-        track.move(above, yaw, DOWN_MM_S)
+        track.move(lifted, yaw, DOWN_MM_S)
         label("motion", "move up", start)
         label("subtask", pick_text(colour), subtask)
         subtask = track.t
@@ -214,7 +252,7 @@ def plan(order: Order, seed: int, home: Point) -> tuple[Track, list[Span]]:
         over = (bx, by, rng.uniform(*APPROACH_MM))
         middle = ((x + bx) / 2 + rng.uniform(-SWERVE_MM, SWERVE_MM),
                   (y + by) / 2 + rng.uniform(-SWERVE_MM, SWERVE_MM),
-                  max(above[2], over[2]) + rng.uniform(0.0, SWERVE_MM))
+                  max(lifted[2], over[2]) + rng.uniform(0.0, SWERVE_MM))
         start = track.t
         track.move(middle, yaw / 2)
         track.move(over, 0.0)

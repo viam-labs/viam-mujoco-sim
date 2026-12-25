@@ -4,6 +4,7 @@ scene config."""
 import asyncio
 import base64
 import contextlib
+import hashlib
 import importlib.util
 import io
 import itertools
@@ -247,6 +248,147 @@ def test_seeds_vary_the_approach_height_and_the_path():
     assert len(heights) > 10 and len(offsets) > 10
 
 
+# -- the varied plan ------------------------------------------------------------------
+
+
+def test_the_unvaried_plan_is_the_one_the_ceiling_baseline_and_probe_were_measured_with():
+    digest = hashlib.sha256()
+    for order in blocks.ORDERS:
+        for seed in (0, 1, 86, 599, 5000):
+            digest.update(repr(blocks.plan(order, seed, HOME)).encode().replace(b"language_blocks.", b""))
+    # generated with the code at fb8c5f0
+    assert digest.hexdigest() == "999f3a76308a4b6076ec04625668160b0e1f45be62e57ea3f84d3b1b776e46c2"
+
+
+@pytest.fixture(scope="module")
+def varied_plans():
+    return [(order, seed, *blocks.plan(order, seed, HOME, varied=True))
+            for order in blocks.TRAIN_ORDERS for seed in range(200)]
+
+
+def inside(value, bounds):
+    return bounds[0] - 1e-9 <= value <= bounds[1] + 1e-9
+
+
+def in_start_region(p):
+    return inside(p[0], blocks.START_X_MM) and inside(p[1], blocks.START_Y_MM)
+
+
+def approaches(spans, track):
+    """(the knot each approach starts from, the knots it moves through)."""
+    for s in spans_of(spans, "motion"):
+        if s.text == "move above the block":
+            before = [k for k in track.knots if k[0] <= s.start_s][-1]
+            yield before, [k for k in track.knots if s.start_s < k[0] <= s.end_s]
+
+
+def test_the_variation_has_the_measured_values():
+    assert blocks.VARIED_START_P == 0.75 and blocks.BUMP_P == 0.5
+    assert (blocks.START_X_MM, blocks.START_Y_MM, blocks.START_Z_MM) == ((340, 660), (-260, 100), (100, 330))
+    assert blocks.VARIED_APPROACH_MM == blocks.BUMP_Z_MM == (100, 230)
+    assert (blocks.BUMP_AT, blocks.BUMP_SIDE_MM, blocks.BUMP_SPEED_MM_S) == ((0.3, 0.9), (40, 100), 300)
+    assert blocks.LOW_MM == 100 and blocks.APPROACH_MM == (170, 230)
+
+
+def test_a_varied_plan_is_repeatable_and_labelled_as_before(varied_plans):
+    assert blocks.plan(("red",), 9, HOME, varied=True) == blocks.plan(("red",), 9, HOME, varied=True)
+    for order, seed, track, spans in varied_plans[::7]:
+        plain = blocks.plan(order, seed, HOME)[1]
+        assert [(s.kind, s.text) for s in spans] == [(s.kind, s.text) for s in plain]
+        cover(spans_of(spans, "subtask"), track)
+        cover(spans_of(spans, "motion"), track)
+        assert all(on_ticks(k[0]) for k in track.knots)
+
+
+def test_a_varied_plan_starts_at_home_a_quarter_of_the_time_and_else_in_the_start_region(varied_plans):
+    starts = [track.knots[0] for _, seed, track, _ in varied_plans]
+    away = [k for k in starts if k[1] != HOME]
+    assert 0.18 < 1 - len(away) / len(starts) < 0.32
+    assert all(k == (0.0, HOME, blocks.HOME_YAW_DEG, blocks.OPEN) for k in starts if k[1] == HOME)
+    for t, p, yaw, grip in away:
+        assert t == 0 and grip == blocks.OPEN and in_start_region(p) and inside(p[2], blocks.START_Z_MM)
+        assert abs(yaw) <= blocks.MAX_YAW_DEG
+    for i, (low, high) in enumerate((blocks.START_X_MM, blocks.START_Y_MM, blocks.START_Z_MM)):
+        values = [k[1][i] for k in away]
+        assert min(values) < low + 20 and max(values) > high - 20
+
+
+def test_a_varied_approach_stays_up_and_ends_in_a_vertical_descent_on_the_block(varied_plans):
+    heights = []
+    for order, seed, track, spans in varied_plans:
+        layout = blocks.layout(seed)
+        downs = [s for s in spans_of(spans, "motion") if s.text == "move down"][::2]  # the other half are releases
+        for colour, (before, knots), down in zip(order, approaches(spans, track), downs, strict=True):
+            x, y, yaw = layout[colour]
+            above = knots[-1]
+            assert above[1][:2] == (x, y) and above[2] == yaw
+            assert all(k[1][2] >= blocks.LOW_MM for k in (before, *knots))
+            assert inside(above[1][2], blocks.VARIED_APPROACH_MM)
+            heights.append(above[1][2])
+            descent = [k for k in track.knots if down.start_s < k[0] <= down.end_s]
+            assert all(k[1][:2] == (x, y) and k[2] == yaw for k in descent)
+            assert descent[0][1][2] == blocks.GRASP_Z_MM
+    assert min(heights) < 110 and max(heights) > 220
+
+
+def test_a_varied_plan_still_lifts_and_carries_high(varied_plans):
+    for _, _, track, spans in varied_plans:
+        motions = spans_of(spans, "motion")
+        for s in motions:
+            if s.text in ("move up", "move over the bin"):
+                assert inside(track.sample(s.end_s)[0][2], (blocks.APPROACH_MM[0], math.inf))
+            if s.text == "move over the bin":
+                assert all(k[1][2] >= blocks.APPROACH_MM[0] for k in track.knots if s.start_s <= k[0] <= s.end_s)
+
+
+def test_half_the_approaches_are_bumped_sideways_and_come_back(varied_plans):
+    total, bumps, unclamped, clamped = 0, 0, [], 0
+    for _, _, track, spans in varied_plans:
+        for before, knots in approaches(spans, track):
+            total += 1
+            if len(knots) == 1:
+                continue
+            bumps += 1
+            on_the_way, bumped, above = knots
+            a, q = np.array(before[1]), np.array(on_the_way[1])
+            line = np.array(above[1]) - a
+            f = float((q - a) @ line / (line @ line))
+            assert inside(f, blocks.BUMP_AT) and q == pytest.approx(a + f * line)
+            assert in_start_region(bumped[1]) and inside(bumped[1][2], blocks.BUMP_Z_MM)
+            side = math.dist(q[:2], bumped[1][:2])
+            if (bumped[1][0] in blocks.START_X_MM) or (bumped[1][1] in blocks.START_Y_MM):
+                clamped += 1
+            else:
+                unclamped.append(side)
+    assert 0.46 < bumps / total < 0.54 and clamped
+    assert all(inside(side, blocks.BUMP_SIDE_MM) for side in unclamped)
+    assert min(unclamped) < 45 and max(unclamped) > 95
+
+
+def test_a_varied_track_is_followable_and_only_the_bump_is_fast(varied_plans):
+    fast = 0
+    for _, _, track, spans in varied_plans:
+        bumped = {knots[1][0] for _, knots in approaches(spans, track) if len(knots) == 3}
+        for a, b in itertools.pairwise(track.knots):
+            if b[0] > a[0]:
+                speed = math.dist(a[1], b[1]) / (b[0] - a[0])
+                assert speed <= (blocks.BUMP_SPEED_MM_S if b[0] in bumped else blocks.SPEED_MM_S) + 1e-6
+                assert abs(b[2] - a[2]) / (b[0] - a[0]) <= blocks.YAW_DEG_S + 1e-6
+                fast += speed > blocks.SPEED_MM_S + 1
+    assert fast
+
+
+def test_a_varied_approach_often_moves_sideways_down_low(varied_plans):
+    """The point of the change: low and not yet over the block must happen."""
+    low = set()
+    for order, seed, track, spans in varied_plans:
+        for before, knots in approaches(spans, track):
+            if any(math.dist(a[1][:2], b[1][:2]) > 1 and min(a[1][2], b[1][2]) < blocks.APPROACH_MM[0]
+                   for a, b in itertools.pairwise([before, *knots])):
+                low.add((order, seed))
+    assert len(low) / len(varied_plans) > 0.6
+
+
 # -- scoring --------------------------------------------------------------------------
 
 
@@ -460,6 +602,11 @@ def run_expert(cell, out, *extra):
     asyncio.run(expert.run(cell, expert_args(*extra), out, cell.clock))
 
 
+def capturing(cell):
+    """Whether an episode is being recorded, or has been: not while the arm runs to its start."""
+    return any(c[0] == "start_capture" for c in cell.log)
+
+
 # -- expert.py ------------------------------------------------------------------------
 
 
@@ -488,10 +635,11 @@ def test_spans_take_their_times_from_the_ticks_sent_and_cover_the_capture(tmp_pa
     run_expert(cell, tmp_path, "--seeds", "7")
     (row,) = lines(tmp_path / "episodes.jsonl")
     order = blocks.order_for(7, blocks.TRAIN_ORDERS)
-    track, planned = blocks.plan(order, 7, HOME)
+    track, planned = blocks.plan(order, 7, HOME, varied=True)
     start = next(t for verb, t, _ in cell.log if verb == "start_capture")
     stop = [t for verb, t, _ in cell.log if verb == "stop_capture"][-1]  # not the ones before the episode
-    sent = [t for verb, t, _ in cell.log if verb == "teleop_move"]
+    began = next(i for i, c in enumerate(cell.log) if c[0] == "start_capture")
+    sent = [t for verb, t, _ in cell.log[began:] if verb == "teleop_move"]
     assert row["sequence_window"] == [start, stop]
     assert stop - start > track.t + 1  # the slow ticks really stretched it
     for kind in ("subtask", "motion"):
@@ -506,8 +654,13 @@ def test_spans_take_their_times_from_the_ticks_sent_and_cover_the_capture(tmp_pa
 
 
 def test_an_exception_still_stops_capture_and_teleop(tmp_path, capsys):
-    cell = Cell()
-    cell.fail_move_at = 20
+    class Falls(Cell):
+        async def do_command(self, command, **kwargs):
+            if "teleop_move" in command and capturing(self) and self.fail_move_at is None:
+                self.fail_move_at = self.moves + 20
+            return await super().do_command(command, **kwargs)
+
+    cell = Falls()
     run_expert(cell, tmp_path, "--seeds", "0")
     assert [c[0] for c in cell.log][-2:] == ["stop_capture", "teleop_stop"]
     assert not (tmp_path / "episodes.jsonl").exists()
@@ -550,7 +703,7 @@ def test_three_failed_seeds_in_a_row_stop_the_expert(tmp_path):
     with pytest.raises(SystemExit) as stopped:
         run_expert(cell, tmp_path, "--seeds", "0-9")
     assert "3 seeds in a row" in str(stopped.value) and "addr" not in str(stopped.value)
-    assert [c[0] for c in cell.log].count("start_capture") == 3
+    assert [c[0] for c in cell.log].count("teleop_start") == 3
     assert cell.log[-1][0] == "stop_capture"
     assert not (tmp_path / "episodes.jsonl").exists()
 
@@ -590,7 +743,7 @@ def test_a_failed_stop_capture_is_retried_and_the_episode_kept(tmp_path):
 def test_a_hung_rpc_fails_the_seed_instead_of_the_whole_capture(tmp_path, monkeypatch, capsys, hangs):
     class Hung(Cell):
         async def do_command(self, command, **kwargs):
-            started = any(c[0] == "teleop_move" for c in self.log)
+            started = capturing(self)
             if started and (hangs in command or command.get("command") == hangs):
                 await asyncio.sleep(3600)
             return await super().do_command(command, **kwargs)
@@ -654,7 +807,7 @@ class Signalled(Cell):
 
     async def do_command(self, command, **kwargs):
         for key in list(self.at):
-            if key in command and (key != "stop_capture" or any(c[0] == "start_capture" for c in self.log)):
+            if key in command and (key not in ("stop_capture", "teleop_move") or capturing(self)):
                 await deliver(self.at.pop(key))
         if "stop_capture" in command:
             await asyncio.sleep(0.02)
@@ -700,11 +853,13 @@ class Broken(Cell):
         super().__init__()
         self.broken, self.sig, self.during = broken, sig, during
         self.failed = 0
+        self.signalled = False
         self.tried = []  # cleanup calls, failed ones too
 
     async def do_command(self, command, **kwargs):
-        moving = any(c[0] == "teleop_move" for c in self.log)
-        if "teleop_move" in command and self.sig and not self.during and not moving:
+        moving = capturing(self)
+        if "teleop_move" in command and self.sig and not self.during and moving and not self.signalled:
+            self.signalled = True
             await super().do_command(command)
             await deliver(self.sig)
             return {}
@@ -845,6 +1000,91 @@ def test_the_ceiling_run_captures_nothing_and_keeps_to_its_own_file(tmp_path):
         assert r["blocks"] == len(r["order"]) and r["success"]
 
 
+def sent_pose(command):
+    pose = json.loads(command["teleop_move"])["pose"]
+    return [pose.get(k, 0.0) for k in "xyz"], pose.get("theta", 0.0)
+
+
+def away_seed():
+    """A seed whose recorded episode starts away from home."""
+    return next(s for s in range(100) if blocks.plan(
+        blocks.order_for(s, blocks.TRAIN_ORDERS), s, HOME, varied=True)[0].knots[0][1] != HOME)
+
+
+def test_the_arm_is_at_the_start_and_at_rest_before_capture_and_the_run_there_is_not_recorded(tmp_path):
+    seed = away_seed()
+    cell = Cell()
+    run_expert(cell, tmp_path, "--seeds", str(seed))
+    (row,) = lines(tmp_path / "episodes.jsonl")
+    track, _ = blocks.plan(blocks.order_for(seed, blocks.TRAIN_ORDERS), seed, HOME, varied=True)
+    _, start, yaw, _ = track.knots[0]
+    began = next(i for i, c in enumerate(cell.log) if c[0] == "start_capture")
+    there = [c for c in cell.log[:began] if c[0] == "teleop_move"]
+    points = [sent_pose(c[2])[0] for c in there]
+    assert points[0] == pytest.approx(list(HOME)) and points[-1] == pytest.approx(list(start))
+    # 0.5 s held: the last point is sent again and again, then capture starts
+    assert blocks.START_HOLD_S == 0.5
+    arrived = next(i for i, p in enumerate(points) if p == pytest.approx(list(start)))
+    assert cell.log[began][1] - there[arrived][1] >= blocks.START_HOLD_S
+    assert all(p == pytest.approx(list(start)) for p in points[arrived:])
+    assert sent_pose(there[-1][2])[1] == pytest.approx((180 - yaw) % 360)
+    # straight, at the normal speed, 10 Hz, never low
+    for a, b in itertools.pairwise(points):
+        assert math.dist(a, b) <= blocks.SPEED_MM_S / 10 + 1e-6 and b[2] >= blocks.LOW_MM
+        assert math.dist(HOME, b) + math.dist(b, start) == pytest.approx(math.dist(HOME, start))
+    assert all(b[1] - a[1] == pytest.approx(0.1, abs=1e-5) for a, b in itertools.pairwise(there))
+    recorded = [c for c in cell.log[began:] if c[0] == "teleop_move"]
+    assert sent_pose(recorded[0][2])[0] == pytest.approx(list(start))
+    assert len(recorded) == round(track.t * 10) + 1 + expert.TAIL_TICKS
+    assert [c[0] for c in cell.log].count("teleop_start") == 1
+    window = row["sequence_window"]
+    assert window[0] == cell.log[began][1] == min(s["start"] for s in row["spans"])
+    assert row["seconds"] == round(window[1] - window[0], 1) < track.t + 1
+    assert row["varied"] is True and row["success"] is True
+
+
+@pytest.mark.parametrize("flags", [["--no-capture"], ["--probe", "pol"]])
+def test_runs_that_record_nothing_use_the_unvaried_plan(tmp_path, flags):
+    seed = away_seed()
+    cell = Cell()
+    cell.resources["pol"] = FakePolicy(cell)
+    run_expert(cell, tmp_path, "--seeds", str(seed), *flags)
+    (row,) = lines(tmp_path / ("probe.jsonl" if "--probe" in flags else "ceiling.jsonl"))
+    track, _ = blocks.plan(blocks.order_for(seed, blocks.TRAIN_ORDERS), seed, HOME)
+    moves = [c for c in cell.log if c[0] == "teleop_move"]
+    assert len(moves) == round(track.t * 10) + 1 + expert.TAIL_TICKS
+    for tick, move in enumerate(moves):
+        assert sent_pose(move[2])[0] == pytest.approx(list(track.sample(tick / 10)[0]))
+    assert row["planned_s"] == track.t and row["varied"] is False
+
+
+def test_a_failure_on_the_way_to_the_start_stops_teleop_and_records_nothing(tmp_path, capsys):
+    cell = Cell()
+    cell.fail_move_at = 5
+    run_expert(cell, tmp_path, "--seeds", str(away_seed()))
+    assert [c[0] for c in cell.log][-2:] == ["stop_capture", "teleop_stop"]
+    assert not capturing(cell) and not (tmp_path / "episodes.jsonl").exists()
+    assert "teleop fell over" in capsys.readouterr().out
+
+
+def test_a_signal_on_the_way_to_the_start_stops_teleop_without_capturing(tmp_path, monkeypatch, signals):
+    class Early(Cell):
+        sig = signal.SIGTERM
+
+        async def do_command(self, command, **kwargs):
+            if "teleop_move" in command and self.sig and self.moves == 3:
+                sig, self.sig = self.sig, None
+                await deliver(sig)
+            return await super().do_command(command, **kwargs)
+
+    cell = Early()
+    with pytest.raises(SystemExit, match="stopped by SIGTERM"):
+        run_main(expert, cell, tmp_path, monkeypatch, "--seeds", f"{away_seed()}-{away_seed() + 3}")
+    assert [c[0] for c in cell.log][-2:] == ["stop_capture", "teleop_stop"]
+    assert cell.moves == 3 and not capturing(cell)
+    assert not (tmp_path / "episodes.jsonl").exists() and cell.closed_robot and not signals
+
+
 class FakePolicy:
     def __init__(self, cell, size=(224, 224), reply=lambda n: "Pick up the red block."):
         self.cell, self.asked = cell, []
@@ -870,7 +1110,7 @@ def test_the_probe_asks_once_a_second_and_compares_with_the_current_label(tmp_pa
     assert row["policy"] == "pol"
     samples = row["samples"]
     order = blocks.order_for(5000, blocks.TRAIN_ORDERS)
-    track, spans = blocks.plan(order, 5000, HOME)
+    track, spans = blocks.plan(order, 5000, HOME)  # a probe is never varied
     assert len(samples) == int(track.t) + 1 == len(policy.asked)
     subtasks = [s for s in spans if s.kind == "subtask"]
     for i, sample in enumerate(samples):
@@ -1631,6 +1871,12 @@ def test_the_readmes_controller_config_squeezes_the_grip():
     controller = json.loads(next(part for part in readme().split("```json\n")[1:]
                                  if "vla:controller" in part).split("```")[0])
     assert controller["attributes"]["gripper"]["write_args"] == {"squeeze": 10}
+
+
+def test_the_readmes_controller_config_leads_the_stream():
+    controller = json.loads(next(part for part in readme().split("```json\n")[1:]
+                                 if "vla:controller" in part).split("```")[0])
+    assert controller["attributes"]["stream_lead_s"] == 0.2
 
 
 def test_the_readmes_dataset_script_keeps_the_key_out_of_tracebacks(tmp_path, monkeypatch):
