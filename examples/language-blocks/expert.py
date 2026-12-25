@@ -257,6 +257,8 @@ async def episode(robot, args, seed: int, order: b.Order, capture: bool, control
            "sequence_window": [start, stop] if capture else None,
            "spans": [{"kind": s.kind, "text": s.text, "start": wall(s.start_s), "end": wall(s.end_s)}
                      for s in spans]}
+    if capture:
+        row["bumps"] = [[wall(start_s), wall(end_s)] for start_s, end_s in track.bumps]
     if ask:
         row |= {"policy": args.probe, "samples": samples}
     return row
@@ -313,6 +315,8 @@ async def run_seeds(robot, args: argparse.Namespace, out_dir: Path, control: Cap
     out = out_dir / ("probe.jsonl" if args.probe else "ceiling.jsonl" if args.no_capture else "episodes.jsonl")
     orders = b.orders_for(args.condition, args.blocks)
     await control.stop()  # whatever the flags: a killed run can have left it on
+    if capture and any(r["success"] and r.get("varied") is not True for r in b.read_rows(out)):
+        sys.exit(f"{out} has demos recorded without the variation (no \"varied\": true): move it away first")
     ask = await start_probe(robot, args.probe) if args.probe else None
     wins = n = failures = 0
     failed: list[int] = []

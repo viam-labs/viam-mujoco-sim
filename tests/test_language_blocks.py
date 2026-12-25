@@ -384,6 +384,14 @@ def test_a_bump_near_the_edge_is_shortened_or_turned_back_to_stay_inside():
                 assert in_start_region(end) and inside(math.dist((px, py), end), blocks.BUMP_SIDE_MM)
 
 
+def test_the_plan_says_when_each_bump_pushes(varied_plans):
+    for _, _, track, spans in varied_plans:
+        legs = [(knots[0][0], knots[1][0]) for _, knots in approaches(spans, track) if len(knots) == 3]
+        assert track.bumps == legs
+    assert any(track.bumps for _, _, track, _ in varied_plans)
+    assert blocks.plan(("red", "green", "blue"), 3, HOME)[0].bumps == []
+
+
 def test_a_varied_track_is_followable_and_only_the_bump_is_fast(varied_plans):
     fast = 0
     for _, _, track, spans in varied_plans:
@@ -989,7 +997,7 @@ def test_capture_refuses_held_out_orders():
 def test_per_order_stops_each_order_and_counts_earlier_rows(tmp_path, capsys):
     orders = blocks.orders_for("seen", 1)
     out = tmp_path / "episodes.jsonl"
-    earlier = {"seed": 100, "order": list(orders[0]), "success": True}
+    earlier = {"seed": 100, "order": list(orders[0]), "success": True, "varied": True}
     failed = {"seed": 101, "order": list(orders[1]), "success": False}
     out.write_text(json.dumps(earlier) + "\n" + json.dumps(failed) + "\n")
     run_expert(Cell(), tmp_path, "--seeds", "0-14", "--blocks", "1", "--per-order", "2")
@@ -1028,6 +1036,46 @@ def away_seed():
     """A seed whose recorded episode starts away from home."""
     return next(s for s in range(100) if blocks.plan(
         blocks.order_for(s, blocks.TRAIN_ORDERS), s, HOME, varied=True)[0].knots[0][1] != HOME)
+
+
+def test_each_recorded_row_says_when_the_arm_was_pushed(tmp_path):
+    def planned(seed):
+        return blocks.plan(blocks.order_for(seed, blocks.TRAIN_ORDERS), seed, HOME, varied=True)[0]
+
+    bumped = next(s for s in range(100) if len(planned(s).bumps) >= 2)
+    straight = next(s for s in range(100) if not planned(s).bumps)
+    cell = Cell()
+    cell.move_takes = lambda n: 0.35 if n % 7 == 0 else 0.0  # so wall times are not the planned ones
+    run_expert(cell, tmp_path, "--seeds", str(bumped))
+    began = next(i for i, c in enumerate(cell.log) if c[0] == "start_capture")
+    sent = [t for verb, t, _ in cell.log[began:] if verb == "teleop_move"]
+    run_expert(cell, tmp_path, "--seeds", str(straight))
+    first, second = lines(tmp_path / "episodes.jsonl")
+    assert first["bumps"] == [[sent[round(a * 10)], sent[round(b * 10)]] for a, b in planned(bumped).bumps]
+    assert second["bumps"] == []
+
+
+@pytest.mark.parametrize("old", [{}, {"varied": False}])
+def test_capture_refuses_a_file_with_demos_from_before_the_variation(tmp_path, old):
+    out = tmp_path / "episodes.jsonl"
+    out.write_text(json.dumps({"seed": 100, "order": ["red"], "success": True, **old}) + "\n")
+    cell = Cell()
+    with pytest.raises(SystemExit) as stopped:
+        run_expert(cell, tmp_path, "--seeds", "0")
+    assert str(out) in str(stopped.value) and "varied" in str(stopped.value)
+    assert [c[0] for c in cell.log] == ["stop_capture"]  # one left on is still stopped; nothing moves
+    assert len(lines(out)) == 1
+
+
+def test_old_failures_and_runs_that_record_nothing_are_not_refused(tmp_path):
+    out = tmp_path / "episodes.jsonl"
+    out.write_text(json.dumps({"seed": 100, "order": ["red"], "success": False}) + "\n")
+    run_expert(Cell(), tmp_path, "--seeds", "0")
+    assert [r["seed"] for r in lines(out)] == [100, 0]
+    out.write_text(json.dumps({"seed": 100, "order": ["red"], "success": True}) + "\n")
+    run_expert(Cell(), tmp_path, "--seeds", "10000", "--no-capture")
+    (row,) = lines(tmp_path / "ceiling.jsonl")
+    assert "bumps" not in row
 
 
 def test_the_arm_is_at_the_start_and_at_rest_before_capture_and_the_run_there_is_not_recorded(tmp_path):
@@ -1896,6 +1944,14 @@ def test_the_readmes_controller_config_leads_the_stream():
     controller = json.loads(next(part for part in readme().split("```json\n")[1:]
                                  if "vla:controller" in part).split("```")[0])
     assert controller["attributes"]["stream_lead_s"] == 0.2
+
+
+def test_the_readmes_runbook_tries_a_few_demos_first():
+    rows = [line for line in readme().splitlines() if line.startswith("| ")]
+    stages = [line.split("|")[1].strip() for line in rows]
+    assert stages.index("Trial") == stages.index("Demos") - 1
+    trial = rows[stages.index("Trial")]
+    assert "--seeds 0-9" in trial and "--no-capture" not in trial
 
 
 def test_the_readmes_dataset_script_keeps_the_key_out_of_tracebacks(tmp_path, monkeypatch):

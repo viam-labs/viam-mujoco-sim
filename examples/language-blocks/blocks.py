@@ -20,7 +20,7 @@ import signal
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from viam.robot.client import RobotClient
@@ -157,6 +157,9 @@ class Track:
     knots, the grip a step at its knot. Times are whole 10 Hz ticks."""
 
     knots: list[tuple[float, Point, float, float]]
+    # (start s, end s) of each push off course, so those frames can be left out; not in the repr, which the
+    # test of the unvaried plan hashes
+    bumps: list[tuple[float, float]] = field(default_factory=list, repr=False)
 
     @property
     def t(self) -> float:
@@ -219,7 +222,9 @@ def _bump(track: Track, rng: random.Random, above: Point, yaw: float) -> None:
     turned = was + f * (yaw - was)
     track.move((x, y, z), turned)
     x, y = sideways(x, y, rng.uniform(0.0, math.tau), rng.uniform(*BUMP_SIDE_MM))
+    start = track.t
     track.move((x, y, rng.uniform(*BUMP_Z_MM)), turned, BUMP_SPEED_MM_S)
+    track.bumps.append((start, track.t))
 
 
 def plan(order: Order, seed: int, home: Point, varied: bool = False) -> tuple[Track, list[Span]]:

@@ -64,8 +64,9 @@ Recorded episodes vary how the arm reaches each block (`plan(..., varied=True)`)
 descent can start as low as 100 mm, and half the approaches are bumped off course and recover. π0.5 trained on
 308 demos without this (every approach a straight line from home, low only over a block) scored 0/10 live, and
 parked 80 mm beside a block it went straight down, correcting about 10% of the offset. The ceiling and probe runs
-use the unvaried plan. Each row of `episodes.jsonl` says which it was in `varied`; a seed already there is not
-recorded again, so move an older file away before re-recording.
+use the unvaried plan. Each recorded row has `"varied": true` and, in `bumps`, the start and end time of each push.
+`expert.py` will not record into an `episodes.jsonl` with successful demos from before the variation: move that
+file away first.
 
 ## Runbook
 
@@ -82,6 +83,7 @@ for it) and `eval.py` marks it `error`; both stop after three failed seeds in a 
 |---|---|
 | Cell | A machine from `language-blocks.json` (replace the module path) |
 | Expert check | `uv run python examples/language-blocks/expert.py --seeds 0-4 --no-capture` |
+| Trial | `uv run python examples/language-blocks/expert.py --seeds 0-9 --per-order 28`, then look at the frames and where the labels change. The next step keeps these episodes |
 | Demos | `uv run python examples/language-blocks/expert.py --seeds 0-599 --per-order 28` (308 episodes). A rerun skips recorded seeds |
 | Labels | `uv run python examples/language-blocks/package_labels.py examples/language-blocks/episodes.jsonl examples/language-blocks/labels` |
 | Dataset | [A sequence dataset from `labels/episodes.txt`](#dataset) |
