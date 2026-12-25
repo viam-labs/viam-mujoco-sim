@@ -192,6 +192,25 @@ class Track:
         return prev[1], prev[2], prev[3]
 
 
+def sideways(x: float, y: float, heading: float, distance: float) -> tuple[float, float]:
+    """Where a bump from x, y ends. From inside the start region it stays inside, shortened, or turned back if
+    that leaves less than the least bump. From outside (on the way from home or the bin) it goes as drawn."""
+    (x0, x1), (y0, y1) = START_X_MM, START_Y_MM
+    dx, dy = math.cos(heading), math.sin(heading)
+    if not (x0 <= x <= x1 and y0 <= y <= y1):
+        return x + distance * dx, y + distance * dy
+    mx, my = (x0 + x1) / 2 - x, (y0 + y1) / 2 - y
+    away = math.hypot(mx, my)
+    # the last is for a corner, where neither way along a diagonal has room; it is never needed elsewhere
+    for ux, uy in ((dx, dy), (-dx, -dy), (mx / (away or 1.0), my / (away or 1.0))):
+        room = min(((hi if u > 0 else lo) - at) / u
+                   for at, u, lo, hi in ((x, ux, x0, x1), (y, uy, y0, y1)) if u)
+        if room >= BUMP_SIDE_MM[0]:
+            break
+    length = min(distance, room)
+    return x + length * ux, y + length * uy
+
+
 def _bump(track: Track, rng: random.Random, above: Point, yaw: float) -> None:
     """Part of the way to above, a shove sideways and up or down; the caller then goes on to above."""
     _, at, was, _ = track.knots[-1]
@@ -199,10 +218,7 @@ def _bump(track: Track, rng: random.Random, above: Point, yaw: float) -> None:
     x, y, z = (a + f * (b - a) for a, b in zip(at, above))
     turned = was + f * (yaw - was)
     track.move((x, y, z), turned)
-    heading, side = rng.uniform(0.0, math.tau), rng.uniform(*BUMP_SIDE_MM)
-    # clamped, never skipped: on the way from the bin or home this can be much further than side
-    x = min(max(x + side * math.cos(heading), START_X_MM[0]), START_X_MM[1])
-    y = min(max(y + side * math.sin(heading), START_Y_MM[0]), START_Y_MM[1])
+    x, y = sideways(x, y, rng.uniform(0.0, math.tau), rng.uniform(*BUMP_SIDE_MM))
     track.move((x, y, rng.uniform(*BUMP_Z_MM)), turned, BUMP_SPEED_MM_S)
 
 

@@ -342,27 +342,46 @@ def test_a_varied_plan_still_lifts_and_carries_high(varied_plans):
 
 
 def test_half_the_approaches_are_bumped_sideways_and_come_back(varied_plans):
-    total, bumps, unclamped, clamped = 0, 0, [], 0
+    total, sides, from_outside = 0, [], 0
     for _, _, track, spans in varied_plans:
         for before, knots in approaches(spans, track):
             total += 1
             if len(knots) == 1:
                 continue
-            bumps += 1
             on_the_way, bumped, above = knots
             a, q = np.array(before[1]), np.array(on_the_way[1])
             line = np.array(above[1]) - a
             f = float((q - a) @ line / (line @ line))
             assert inside(f, blocks.BUMP_AT) and q == pytest.approx(a + f * line)
-            assert in_start_region(bumped[1]) and inside(bumped[1][2], blocks.BUMP_Z_MM)
-            side = math.dist(q[:2], bumped[1][:2])
-            if (bumped[1][0] in blocks.START_X_MM) or (bumped[1][1] in blocks.START_Y_MM):
-                clamped += 1
+            assert inside(bumped[1][2], blocks.BUMP_Z_MM)
+            sides.append(math.dist(q[:2], bumped[1][:2]))
+            if in_start_region(q):
+                assert in_start_region(bumped[1])
             else:
-                unclamped.append(side)
-    assert 0.46 < bumps / total < 0.54 and clamped
-    assert all(inside(side, blocks.BUMP_SIDE_MM) for side in unclamped)
-    assert min(unclamped) < 45 and max(unclamped) > 95
+                from_outside += 1
+    assert 0.46 < len(sides) / total < 0.54 and from_outside > 100
+    assert all(inside(side, blocks.BUMP_SIDE_MM) for side in sides)
+    assert min(sides) < 45 and max(sides) > 95
+
+
+def test_a_bump_near_the_edge_is_shortened_or_turned_back_to_stay_inside():
+    east, north = 0.0, math.pi / 2
+    assert blocks.sideways(500, -80, east, 90) == pytest.approx((590, -80))  # room to spare
+    assert blocks.sideways(600, -80, east, 90) == pytest.approx((660, -80))  # shortened
+    assert blocks.sideways(630, -80, east, 90) == pytest.approx((540, -80))  # under 40 left: the other way
+    assert blocks.sideways(500, 90, north, 70) == pytest.approx((500, 20))
+    # across a corner neither way has 40: towards the middle of the region
+    x, y = blocks.sideways(345, 95, math.pi / 4, 70)
+    assert math.dist((x, y), (345, 95)) == pytest.approx(70) and in_start_region((x, y))
+    assert math.atan2(y - 95, x - 345) == pytest.approx(math.atan2(-80 - 95, 500 - 345))
+    # outside the region (on the way from home or the bin) it goes where it was drawn
+    assert blocks.sideways(100, 300, east, 80) == pytest.approx((180, 300))
+    assert blocks.sideways(500, 250, north, 80) == pytest.approx((500, 330))
+    for px, py in itertools.product(range(340, 661, 5), range(-260, 101, 5)):
+        for k in range(24):
+            for side in blocks.BUMP_SIDE_MM:
+                end = blocks.sideways(px, py, k * math.tau / 24, side)
+                assert in_start_region(end) and inside(math.dist((px, py), end), blocks.BUMP_SIDE_MM)
 
 
 def test_a_varied_track_is_followable_and_only_the_bump_is_fast(varied_plans):
