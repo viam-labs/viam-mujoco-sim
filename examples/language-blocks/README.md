@@ -32,6 +32,7 @@ consecutive seeds the orders' counts differ by at most one.
 | `wording` | the 11 training orders | a held-out wording |
 | `held_out` | the 4 held-out orders | canonical |
 | `steer` | the 3 single blocks | another block is named at `start`, then `set_instruction` sends `pick up the <colour> block` (see [Steering](#steering)) |
+| `steps` | the 11 training orders | one block at a time: the first at `start`, then `set_instruction` sends each next one (see [One step at a time](#one-step-at-a-time)) |
 
 An eval run ends at success, at the first mistake, or after **30 s per block** (30, 60 or 90 s), counted from the
 controller reporting `running` (about twice what the expert takes). Except under `steer`, success is the order's
@@ -45,6 +46,21 @@ place falls below half what it was at home, and before anything has been grasped
 `pick up the <other> block`, the subtask the policies train on. Success is the new block being the first one lifted;
 lifting another first is a mistake. The run ends at that lift, and what is in the bin does not matter. A run that
 reaches the limit without ever getting halfway is a failure with `ended` `timeout_unsteered`.
+
+### One step at a time
+
+`steps` measures whether a policy does better on two and three blocks when it is given one at a time, with a
+perfect planner: the script uses the simulator's true block positions, so this is a best case. The run starts with
+`put the <first> block in the bin`; each time that block counts as binned, `set_instruction` sends the same sentence
+for the next. Order, layout, scoring and time limit are those of `seen` with the same seed and `--blocks`. The
+controller does not drop what it has already planned for the old sentence, which still plays out. No demo shows a
+single-block sentence with other blocks already in the bin, so every step after the first is a new situation for the
+policy. The row's `commands` gives each sentence sent, when (seconds since `running`), and `since_landed_s`, the
+time since the block before it was first seen in the bin and let go.
+
+`seen`, `wording`, `held_out` and `steps` rows also hold `picks`, every lift as colour and seconds, and
+`empty_closed_s`, the time the gripper was under 90% open and holding nothing (empty, a full close reads about 2%),
+sampled at the poll rate.
 
 ### How a run ends
 
@@ -90,7 +106,7 @@ for it) and `eval.py` marks it `error`; both stop after three failed seeds in a 
 | Upload labels | `tar -czf language-labels.tar.gz -C examples/language-blocks/labels .`, then `viam packages upload --org-id=<org-id> --name=language-blocks-labels --version=1 --type=ml_model --model-framework=unspecified --model-type=unspecified --path=language-labels.tar.gz` |
 | Ceiling | `expert.py --seeds 10000-10049 --no-capture`, and again with `--condition held_out` |
 | Baseline check | `eval.py --controller language-pi05 --condition seen --blocks 1 --seeds 6000-6019`: go on at 10 of 20 |
-| Evaluate | For each controller: `eval.py --controller <name> --condition seen`, then `wording`, then `held_out`; add `--self-driven` for FineART-VLA |
+| Evaluate | For each controller: `eval.py --controller <name> --condition seen`, then `wording`, then `held_out` (and `steps` to try one block at a time); add `--self-driven` for FineART-VLA |
 | Steering | `eval.py --controller language-fineart --condition steer --self-driven` |
 | Subtask probe | `expert.py --seeds 5000-5021 --probe language-fineart-policy`: the share over `probe.jsonl`, successful expert episodes only, an empty subtask counting as a miss. A probed seed is not repeated |
 | Report | `uv run python examples/language-blocks/report.py examples/language-blocks/{eval-*,ceiling}.jsonl` |

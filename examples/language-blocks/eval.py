@@ -1,7 +1,7 @@
 """Score a vla:controller on the block tasks.
 
 Usage: uv run python examples/language-blocks/eval.py <address> <key-id> <key> --controller <name>
-       --condition seen|wording|held_out|steer [--blocks 1|2|3] [--self-driven] [--seeds 10000-10049]
+       --condition seen|wording|held_out|steer|steps [--blocks 1|2|3] [--self-driven] [--seeds 10000-10049]
 
 Per seed: reset and lay out the blocks, start the controller, watch until success, the first mistake or the time
 limit, stop. Appends to eval-<controller>-<condition>.jsonl next to this script; seeds already there without an
@@ -27,12 +27,13 @@ import blocks as b
 import wordings
 
 HERE = Path(__file__).parent
-CONDITIONS = ("seen", "wording", "held_out", "steer")
+CONDITIONS = ("seen", "wording", "held_out", "steer", "steps")
 LIMIT_PER_BLOCK_S = 30.0  # about twice the expert's time, counted from the controller running
 READY_S = 180.0  # for the policy to load and, self-driven, write its first subtask
 POLL_S = 0.1
 REST_S = 1.0  # watched after the stop, for a released block to land
 STEER_AT = 0.5  # steer once this fraction of the horizontal way to the first-named block is left
+CLOSING_BELOW = 90.0  # percent open: under it the sim gripper takes a command as closing; fully open reads 99.7
 
 
 class RunError(Exception):
@@ -40,7 +41,7 @@ class RunError(Exception):
 
 
 def episode_spec(seed: int, condition: str, n_blocks: int | None) -> tuple[b.Order, str, str]:
-    """(the order scored, its instruction, the instruction the run starts with). Only steer's differ."""
+    """(the order scored, its instruction, the instruction the run starts with). Only steer's and steps' differ."""
     orders = b.orders_for(condition, n_blocks)
     order = b.order_for(seed, orders)
     if condition == "wording":
@@ -48,6 +49,8 @@ def episode_spec(seed: int, condition: str, n_blocks: int | None) -> tuple[b.Ord
         task = said[seed // len(orders) % len(said)]  # every order gets every wording
         return order, task, task
     task = b.task_text(order)
+    if condition == "steps":
+        return order, task, b.task_text(order[:1])
     if condition != "steer":
         return order, task, task
     others = [c for c in b.COLOURS if c != order[0]]
@@ -57,7 +60,7 @@ def episode_spec(seed: int, condition: str, n_blocks: int | None) -> tuple[b.Ord
 async def episode(robot, controller_name: str, seed: int, condition: str, n_blocks: int | None,
                   self_driven: bool, clock: b.Clock, args) -> dict:
     order, task, first = episode_spec(seed, condition, n_blocks)
-    steer = condition == "steer"
+    steer, steps = condition == "steer", condition == "steps"
     world = Generic.from_robot(robot, "sim-world")
     gripper = Gripper.from_robot(robot, "pick-gripper")
     motion = MotionClient.from_robot(robot, "builtin")
@@ -74,6 +77,13 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
         row |= {"from_task": first, "steered": False, "picked": None}
         named = next(c for c in b.COLOURS if b.task_text((c,)) == first)
         block = b.layout(seed)[named][:2]
+    else:
+        row |= {"picks": [], "empty_closed_s": None}
+    if steps:
+        row["commands"] = []
+    sent = 0  # steps: the index in order of the block last asked for
+    landed: dict[str, float] = {}  # colour -> when it was first seen in the bin and let go, while it stays so
+    empty_since = None  # the last reading's time, if the gripper was then closed on nothing
     running_at = None
     script = asyncio.current_task()
 
@@ -86,14 +96,43 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
             if script.cancelling():  # no row will say so
                 print(f"{why}. THE CONTROLLER MAY STILL BE DRIVING", flush=True)
 
-    async def watch() -> bool:
-        nonlocal tool
-        positions, holding = await b.bounded(b.look(world, gripper))
+    async def watch(driving: bool = False) -> bool:
+        nonlocal tool, empty_since
+        meta: dict = {}
+        positions, holding = await b.bounded(b.look(world, gripper, meta))
+        now = clock.monotonic()
         if steer:
             pose = (await b.bounded(motion.get_pose("pick-gripper", "world"))).pose
             tool = pose.x, pose.y, pose.z
         referee.see(positions, holding, tool)
+        inside = set() if holding else b.binned(positions)
+        for colour in b.COLOURS:
+            if colour in inside:
+                landed.setdefault(colour, now)
+            else:
+                landed.pop(colour, None)
+        if not steer:
+            since = round(now - running_at, 1) if running_at is not None else 0.0
+            row["picks"] += [{"colour": c, "seconds": since} for c in referee.lifts[len(row["picks"]):]]
+            percent = b.opening(meta)
+            if driving and percent is not None:
+                empty = not holding and percent < CLOSING_BELOW
+                # two readings in a row, as for scoring: the jaws pass through on the way to and from a block
+                more = now - empty_since if empty and empty_since is not None else 0.0
+                row["empty_closed_s"] = (row["empty_closed_s"] or 0.0) + more
+                empty_since = now if empty else None
         return holding
+
+    async def instruct(text: str) -> dict | None:
+        """set_instruction. Refused because the run has just failed is the run's outcome: that status is returned."""
+        try:
+            await b.bounded(controller.do_command({"command": "set_instruction", "text": text}))
+        except Exception:
+            status = await b.bounded(controller.do_command({"command": "status"}))
+            if status.get("state") != "error":
+                raise
+            return status
+        return None
 
     try:
         await b.bounded(controller.do_command({"command": "stop"}))  # a run left over from a stopped script
@@ -117,7 +156,7 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
                 regimes.append(status["regime"])
             if running_at is not None and "starved_ticks" in status:  # start resets the count
                 row["starved_ticks"] = int(status["starved_ticks"])
-            holding = await watch()
+            holding = await watch(driving=running_at is not None)
             if steer and not row["steered"] and referee.picked is not None:
                 # the named block is where the tool was bound, so only a missed poll gets here without steering;
                 # any other block is the policy not doing what it was told
@@ -127,15 +166,21 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
                 break
             if (steer and not row["steered"] and state == "running" and not holding
                     and math.dist(tool[:2], block) < STEER_AT * math.dist((home.x, home.y), block)):
-                try:
-                    await b.bounded(controller.do_command(
-                        {"command": "set_instruction", "text": b.pick_text(order[0])}))
+                if refused := await instruct(b.pick_text(order[0])):
+                    state, row["last_error"] = "error", b.scrub(refused.get("last_error", ""), args)
+                else:
                     row["steered"] = True
-                except Exception:  # refused because the run just failed is the run's outcome
-                    status = await b.bounded(controller.do_command({"command": "status"}))
-                    if status.get("state") != "error":
-                        raise
-                    state, row["last_error"] = "error", b.scrub(status.get("last_error", ""), args)
+            # the next step, once the referee has the last one in the bin
+            if (steps and state == "running" and not referee.score.failed
+                    and sent < referee.score.correct < len(order)):
+                text = b.task_text((order[referee.score.correct],))
+                if refused := await instruct(text):
+                    state, row["last_error"] = "error", b.scrub(refused.get("last_error", ""), args)
+                else:
+                    at = clock.monotonic()
+                    row["commands"].append({"text": text, "seconds": round(at - running_at, 1),
+                                            "since_landed_s": round(at - landed[order[referee.score.correct - 1]], 2)})
+                    sent = referee.score.correct
             # steering is scored on the block lifted, everything else on the bin
             if steer and referee.picked is not None:
                 row["ended"] = "success" if referee.picked == order[0] else "mistake"
@@ -179,6 +224,8 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
     if regimes:
         row["sequential_seen"] = "sequential" in regimes
         row["sequential_fraction"] = round(regimes.count("sequential") / len(regimes), 3)
+    if row.get("empty_closed_s") is not None:
+        row["empty_closed_s"] = round(row["empty_closed_s"], 2)
     row["correct"] = referee.score.correct
     done = row["steered"] and referee.picked == order[0] if steer else referee.score.success
     row["success"] = not row["error"] and done

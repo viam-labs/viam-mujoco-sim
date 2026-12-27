@@ -601,7 +601,9 @@ class Cell:
         self.closed, self.held = False, None
 
     async def is_holding_something(self, **kwargs):
-        return SimpleNamespace(is_holding_something=self.held is not None)
+        jaw = 0.8 if self.closed else 0.0  # as the sim gripper says it: the joint, and its two ends
+        return SimpleNamespace(is_holding_something=self.held is not None,
+                               meta={"jaw": jaw, "open": 0.0, "closed": 0.8})
 
     # motion
     async def get_pose(self, component, frame, **kwargs):
@@ -1733,6 +1735,159 @@ def test_eval_arguments():
             evaluate.parse_args(["a", "i", "k", "--controller", "c", *bad])
 
 
+# -- eval.py, one step at a time -------------------------------------------------------
+
+
+def commanded(colour):
+    return {"command": "set_instruction", "text": f"put the {colour} block in the bin"}
+
+
+def marked(times, step, cell_clock):
+    async def run(cell):
+        times.append(cell_clock.time())
+        return await step(cell)
+
+    return run
+
+
+def test_steps_has_the_orders_and_layouts_of_seen_and_wording():
+    for n in (None, 1, 2, 3):
+        for seed in range(10000, 10050):
+            order, task, first = evaluate.episode_spec(seed, "steps", n)
+            assert order == evaluate.episode_spec(seed, "seen", n)[0] == evaluate.episode_spec(seed, "wording", n)[0]
+            assert task == blocks.task_text(order) and first == blocks.task_text(order[:1])
+    args = evaluate.parse_args(["a", "i", "k", "--controller", "c", "--condition", "steps", "--blocks", "3"])
+    assert args.condition == "steps"
+
+
+@pytest.mark.parametrize("seed", [3, 9])  # two and three blocks
+def test_steps_sends_each_next_block_once_after_the_last_has_landed(seed):
+    order, task, first = evaluate.episode_spec(seed, "steps", None)
+    assert len(order) > 1
+    row, controller = evaluate_one([s for c in order for s in [*carry(c), idle, idle]], seed=seed,
+                                   condition="steps", n=None)
+    assert controller.sent("start")[0][1] == {"command": "start", "task": first}
+    assert [c for _, c in controller.sent("set_instruction")] == [commanded(c) for c in order[1:]]
+    assert (row["success"], row["correct"], row["ended"], row["error"]) == (True, len(order), "success", "")
+    assert row["task"] == task and row["order"] == list(order)
+    assert [c["text"] for c in row["commands"]] == [blocks.task_text((c,)) for c in order[1:]]
+    started = controller.sent("status")[0][0]
+    for record, (at, _) in zip(row["commands"], controller.sent("set_instruction")):
+        assert record["seconds"] == pytest.approx(at - started, abs=0.05)
+        assert record["since_landed_s"] == pytest.approx(0.1, abs=0.01)  # the second reading in a row
+
+
+def test_steps_sends_nothing_while_the_block_is_held_over_or_in_the_bin():
+    order, _, _ = evaluate.episode_spec(2, "steps", 2)
+    cell, released = Cell(), []
+    script = [toward(order[0]), grab, over_bin, dip, idle, idle, marked(released, release, cell.clock), idle, idle]
+    _, controller = evaluate_one(script, seed=2, condition="steps", n=2, cell=cell)
+    ((at, command),) = controller.sent("set_instruction")
+    assert command == commanded(order[1]) and at > released[0]
+
+
+def test_a_wrong_block_is_a_mistake_in_steps_too():
+    order, _, _ = evaluate.episode_spec(2, "steps", 2)
+    wrong = next(c for c in blocks.COLOURS if c != order[0])
+    row, controller = evaluate_one(carry(wrong), seed=2, condition="steps", n=2)
+    assert not controller.sent("set_instruction")
+    assert (row["success"], row["ended"], row["correct"], row["commands"]) == (False, "mistake", 0, [])
+
+
+def test_two_blocks_landing_at_once_end_a_steps_run_with_nothing_sent():
+    order, _, _ = evaluate.episode_spec(2, "steps", 2)
+
+    async def both(cell):
+        for colour in order:
+            cell.positions[colour] = in_bin()
+
+    row, controller = evaluate_one([both, idle, idle], seed=2, condition="steps", n=2)
+    assert not controller.sent("set_instruction") and row["ended"] == "mistake"
+
+
+def test_the_time_limit_of_a_steps_run_is_the_whole_tasks():
+    order, _, _ = evaluate.episode_spec(2, "steps", 2)
+    row, controller = evaluate_one(carry(order[0]), seed=2, condition="steps", n=2)
+    assert len(controller.sent("set_instruction")) == 1
+    assert (row["success"], row["correct"], row["ended"], row["error"]) == (False, 1, "timeout", "")
+    assert row["seconds"] == pytest.approx(60, abs=0.5)
+
+
+@pytest.mark.parametrize("state, ended", [("error", "controller_error"), ("running", "error")])
+def test_a_refused_next_step_is_scored_only_if_the_controller_has_errored(state, ended):
+    order, _, _ = evaluate.episode_spec(2, "steps", 2)
+    row, controller = evaluate_one(carry(order[0]), seed=2, condition="steps", n=2, instruction_fails=state)
+    assert len(controller.sent("set_instruction")) == 1
+    assert (row["ended"], row["success"], row["commands"]) == (ended, False, [])
+    assert bool(row["error"]) == (state == "running")
+
+
+def test_a_rerun_of_steps_skips_the_finished_seeds(tmp_path):
+    cell = Cell()
+    cell.resources["ctl"] = FakeController(cell)
+    args = evaluate.parse_args(["addr", "kid", "sekrit", "--controller", "ctl", "--condition", "steps",
+                                "--blocks", "2", "--seeds", "10000-10002"])
+    for _ in range(2):
+        asyncio.run(evaluate.run(cell, args, tmp_path, cell.clock))
+    assert [r["seed"] for r in lines(tmp_path / "eval-ctl-steps.jsonl")] == [10000, 10001, 10002]
+
+
+# -- eval.py, picks and an empty closed gripper -----------------------------------------
+
+
+@pytest.mark.parametrize("condition", ["seen", "wording", "held_out", "steps"])
+def test_every_lift_is_recorded_with_its_time(condition):
+    order, _, _ = evaluate.episode_spec(2, condition, 2)
+    cell, lifted = Cell(), []
+    wrong = next(c for c in blocks.COLOURS if c not in order)
+    # a block lifted and put back on the table, then the task done
+    script = [toward(wrong), grab, marked(lifted, approach(wrong, 1.0), cell.clock), release, idle, idle]
+    for colour in order:
+        script += [toward(colour), grab, marked(lifted, over_bin, cell.clock), release, idle, idle]
+    row, controller = evaluate_one(script, seed=2, condition=condition, n=2, cell=cell)
+    assert row["success"] and [p["colour"] for p in row["picks"]] == [wrong, *order]
+    started = controller.sent("status")[0][0]
+    assert [p["seconds"] for p in row["picks"]] == pytest.approx([t - started for t in lifted], abs=0.05)
+    assert row["empty_closed_s"] == 0.0
+
+
+def test_one_dropped_grasp_reading_is_not_a_second_lift_and_a_binned_block_below_is_not_one():
+    referee = blocks.Referee(("blue",))
+    stacked = [0.5, 0.3, 0.08]  # on another block in the bin: as high as a lifted one
+    up = [0.45, 0.0, 0.2]
+    before = {"red": stacked, "green": on_table(), "blue": on_table()}
+    carried = before | {"green": up}
+    see(referee, (before, False), (before, False), (before, True), (carried, True), (carried, False),
+        (carried, True))
+    assert referee.lifts == ["green"]
+
+
+def test_the_time_closed_on_nothing_is_added_up_without_changing_the_run():
+    (colour,), _, _ = evaluate.episode_spec(0, "seen", 1)
+    cell = Cell()
+    cell.grip_slips = True
+    row, _ = evaluate_one([toward(colour), grab, idle, idle, idle, release], cell=cell)
+    assert row["empty_closed_s"] == pytest.approx(0.3, abs=0.01)
+    assert (row["ended"], row["picks"]) == ("timeout", [])
+    assert row["seconds"] == pytest.approx(30, abs=0.5)
+
+
+def test_an_opening_that_is_never_reported_leaves_the_empty_time_unknown():
+    class Mute(Cell):
+        async def is_holding_something(self, **kwargs):
+            return SimpleNamespace(is_holding_something=self.held is not None, meta={})
+
+    (colour,), _, _ = evaluate.episode_spec(0, "seen", 1)
+    row, _ = evaluate_one(carry(colour), cell=Mute())
+    assert row["success"] and row["empty_closed_s"] is None
+
+
+def test_the_gripper_opening_is_read_from_the_holding_replys_meta():
+    assert blocks.opening({"jaw": 0.8, "open": 0.0, "closed": 0.8}) == 0.0
+    assert blocks.opening({"jaw": 0.2, "open": 0.0, "closed": 0.8}) == pytest.approx(75.0)
+    assert blocks.opening({"input": 1.0}) is None and blocks.opening(None) is None
+
+
 # -- package_labels.py -----------------------------------------------------------------
 
 
@@ -1925,6 +2080,13 @@ def test_the_report_counts_bounces_and_early_wrong_blocks():
 
     assert (cell_of("seen", "bounced out"), cell_of("seen", "wrong block before steering")) == ("1", "-")
     assert (cell_of("steer", "bounced out"), cell_of("steer", "wrong block before steering")) == ("-", "1")
+
+
+def test_the_report_shows_steps_as_its_own_rows_beside_older_files():
+    rows = [result("a", 0, False),  # written before picks and the rest
+            result("a", 0, True, condition="steps", ended="success", picks=[], empty_closed_s=0.0, commands=[])]
+    text = report.report(rows)
+    assert cells(text, "steps", "all", "a")[0][0] == "1/1" and cells(text, "seen", "all", "a")[0][0] == "0/1"
 
 
 # -- the README -----------------------------------------------------------------------

@@ -102,7 +102,7 @@ def order_for(seed: int, orders: list[Order]) -> Order:
 
 
 def orders_for(condition: str, n_blocks: int | None = None) -> list[Order]:
-    """The orders an eval condition (seen, wording, held_out or steer) draws from, of one length if given.
+    """The orders an eval condition (seen, wording, held_out, steer or steps) draws from, of one length if given.
     Always in ORDERS' order, which order_for needs to agree between runs."""
     if condition == "steer":  # one block: another is named first
         n_blocks = 1 if n_blocks is None else n_blocks
@@ -344,20 +344,34 @@ class Referee:
     def __init__(self, order: Order) -> None:
         self.score = OrderScore(order)
         self.picked: str | None = None  # the first block lifted
+        self.lifts: list[str] = []  # every block lifted, in turn
         self._was_holding = False
+        self._lifting = False  # this grasp's block is in lifts
+        self._resting_up: set[str] = set()  # as high as a lifted block with nothing held: on another in the bin
 
     def see(self, positions: Mapping[str, Sequence[float]], holding: bool, tool: Point | None = None) -> None:
         """positions in metres; tool (mm) tells two raised blocks apart."""
+        up = [c for c, p in positions.items() if p[2] * 1000 > LIFTED_MM]
         if holding:
             if self.picked is None:
-                up = [c for c, p in positions.items() if p[2] * 1000 > LIFTED_MM]
-                if len(up) > 1 and tool is not None:
-                    up = [min(up, key=lambda c: math.dist([v * 1000 for v in positions[c]], tool))]
-                self.picked = up[0] if len(up) == 1 else None
+                self.picked = _lifted_one(up, positions, tool)
+            if not self._lifting:
+                colour = _lifted_one([c for c in up if c not in self._resting_up], positions, tool)
+                if colour:
+                    self.lifts.append(colour)
+                    self._lifting = True
         # two readings in a row: a grasp's contacts can drop out for one while the block is carried
         elif not self._was_holding:
             self.score.update(binned(positions))
+            self._lifting, self._resting_up = False, set(up)
         self._was_holding = holding
+
+
+def _lifted_one(up: list[str], positions: Mapping[str, Sequence[float]], tool: Point | None) -> str | None:
+    """Which of the raised blocks the gripper has; None if that can't be told."""
+    if len(up) > 1 and tool is not None:
+        up = [min(up, key=lambda c: math.dist([v * 1000 for v in positions[c]], tool))]
+    return up[0] if len(up) == 1 else None
 
 
 # -- the live scripts ------------------------------------------------------------------
@@ -412,13 +426,24 @@ def cancel_on_signals() -> list[str]:
     return got
 
 
-async def look(world, gripper) -> tuple[dict[str, list[float]], bool]:
-    """(each block's position in metres, whether the gripper holds something), for Referee.see."""
+def opening(meta: Mapping | None) -> float | None:
+    """The jaw's opening, 0 closed to 100 open, from the meta of the sim gripper's IsHoldingSomething reply;
+    None if it doesn't say."""
+    if not meta or not {"jaw", "open", "closed"} <= meta.keys() or meta["closed"] == meta["open"]:
+        return None
+    return 100.0 * (meta["closed"] - meta["jaw"]) / (meta["closed"] - meta["open"])
+
+
+async def look(world, gripper, meta: dict | None = None) -> tuple[dict[str, list[float]], bool]:
+    """(each block's position in metres, whether the gripper holds something), for Referee.see. meta, if
+    given, gets the rest of the gripper's reply, for opening."""
     replies = await asyncio.gather(
         *(world.do_command({"command": "get_prop_pose", "prop": PROPS[c]}) for c in COLOURS))
     # read after the positions, so a block released between the two reads was released where it was seen
-    holding = (await gripper.is_holding_something()).is_holding_something
-    return {c: list(r["pose"]["position"]) for c, r in zip(COLOURS, replies)}, holding
+    status = await gripper.is_holding_something()
+    if meta is not None:
+        meta.update(status.meta or {})
+    return {c: list(r["pose"]["position"]) for c, r in zip(COLOURS, replies)}, status.is_holding_something
 
 
 async def reset_scene(world, gripper, motion, seed: int, clock: Clock):
