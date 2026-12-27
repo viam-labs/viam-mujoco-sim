@@ -1832,6 +1832,13 @@ def test_a_rerun_of_steps_skips_the_finished_seeds(tmp_path):
     assert [r["seed"] for r in lines(tmp_path / "eval-ctl-steps.jsonl")] == [10000, 10001, 10002]
 
 
+def test_steps_refuses_self_driven(capsys):
+    with pytest.raises(SystemExit):
+        evaluate.parse_args(["a", "i", "k", "--controller", "c", "--condition", "steps", "--self-driven"])
+    error = capsys.readouterr().err
+    assert "--self-driven" in error and "steps" in error and "set_instruction" in error
+
+
 # -- eval.py, picks and an empty closed gripper -----------------------------------------
 
 
@@ -1849,6 +1856,8 @@ def test_every_lift_is_recorded_with_its_time(condition):
     started = controller.sent("status")[0][0]
     assert [p["seconds"] for p in row["picks"]] == pytest.approx([t - started for t in lifted], abs=0.05)
     assert row["empty_closed_s"] == 0.0
+    # what was next to go in at each lift
+    assert [p["wanted"] for p in row["picks"]] == [order[0], *order]
 
 
 def test_one_dropped_grasp_reading_is_not_a_second_lift_and_a_binned_block_below_is_not_one():
@@ -2087,6 +2096,69 @@ def test_the_report_shows_steps_as_its_own_rows_beside_older_files():
             result("a", 0, True, condition="steps", ended="success", picks=[], empty_closed_s=0.0, commands=[])]
     text = report.report(rows)
     assert cells(text, "steps", "all", "a")[0][0] == "1/1" and cells(text, "seen", "all", "a")[0][0] == "0/1"
+
+
+ORDER3 = ("red", "green", "blue")
+
+
+def paired_rows(condition, outcomes, order=("red",), **extra):
+    return [result("a", seed, ok, condition=condition, order=order, **extra) for seed, ok in enumerate(outcomes)]
+
+
+def test_report_pairs_the_conditions_of_one_run_by_seed():
+    rows = paired_rows("steps", [True, True, True, False, True, True])
+    rows += paired_rows("seen", [True, False, False, True, False])
+    rows.append(result("a", 5, False, condition="seen", error="RuntimeError: dropped"))  # not a pair
+    rows += paired_rows("wording", [False, False])
+    rows.append(result("a", 2, False, condition="wording", order=("green",)))  # another order: not a pair
+    rows += paired_rows("held_out", [False, False, False])
+    rows.append(result("b", 0, False, condition="seen"))  # another controller has no steps: nothing to pair
+    text = report.report(rows)
+    assert cells(text, "steps vs seen", "all", "a") == [["5", "3", "1", "+40", "0.625"]]
+    assert cells(text, "steps vs wording", "1", "a") == [["2", "2", "0", "+100", "0.500"]]
+    assert cells(text, "seen vs wording", "all", "a") == [["2", "1", "0", "+50", "1.000"]]
+    assert "held_out vs" not in text and "vs held_out" not in text
+    assert not any(cells(text, name, "all", "b") for name in ("steps vs seen", "seen vs wording"))
+
+
+def test_report_does_not_pair_a_run_with_its_self_driven_one():
+    rows = paired_rows("steps", [True]) + [result("a", 0, False) | {"self_driven": True}]
+    assert not cells(report.report(rows), "steps vs seen", "all", "a")
+
+
+def pick(colour, wanted):
+    return {"colour": colour, "wanted": wanted, "seconds": 1.0}
+
+
+def test_report_shows_each_position_in_the_order_and_the_picks():
+    def run(seed, correct, picks, empty, seconds):
+        return result("a", seed, correct == 3, condition="steps", order=ORDER3) | {
+            "correct": correct, "picks": picks, "empty_closed_s": empty, "seconds": seconds}
+
+    rows = [run(0, 3, [pick("red", "red")], 1.0, 40.0),
+            run(1, 1, [pick("red", "red"), pick("blue", "green")], 3.0, 20.0),
+            run(2, 0, [pick("green", "red"), pick("blue", "red")], None, 90.0),
+            run(3, 2, [], 2.0, 50.0),
+            result("a", 4, False, condition="steps", order=ORDER3, error="RuntimeError: dropped")]
+    text = report.report(rows)
+    header = next(line for line in text.splitlines() if line.startswith("| run | condition"))
+    assert [c.strip() for c in header.strip("|").split("|")][3:] == [
+        "1st block", "2nd block", "3rd block", "wrong-block picks", "median empty closed s", "median seconds"]
+    assert cells(text, "a", "steps", "3") == [["3/4", "2/3", "1/2", "3", "2.0 (1 unknown)", "45.0"]]
+
+
+def test_report_has_no_position_past_the_blocks_and_says_what_is_unknown():
+    rows = [result("a", 0, True, picks=[], empty_closed_s=0.0, seconds=10.0),
+            result("a", 1, False, seconds=30.0)]  # written before picks
+    (one,) = cells(report.report(rows), "a", "seen", "1")
+    assert one == ["1/2", "-", "-", "0 (1 unknown)", "0.0 (1 unknown)", "20.0"]
+
+
+def test_report_of_files_from_before_picks_has_only_the_two_tables():
+    rows = [result("a", 0, True), result("b", 0, False), result("a", 0, True, condition="held_out",
+                                                               order=("blue", "red"))]
+    text = report.report(rows)
+    assert len(text.split("\n\n")) == 2
 
 
 # -- the README -----------------------------------------------------------------------

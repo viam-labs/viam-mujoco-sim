@@ -113,7 +113,9 @@ async def episode(robot, controller_name: str, seed: int, condition: str, n_bloc
                 landed.pop(colour, None)
         if not steer:
             since = round(now - running_at, 1) if running_at is not None else 0.0
-            row["picks"] += [{"colour": c, "seconds": since} for c in referee.lifts[len(row["picks"]):]]
+            wanted = order[referee.score.correct] if referee.score.correct < len(order) else None  # next to go in
+            row["picks"] += [{"colour": c, "seconds": since, "wanted": wanted}
+                             for c in referee.lifts[len(row["picks"]):]]
             percent = b.opening(meta)
             if driving and percent is not None:
                 empty = not holding and percent < CLOSING_BELOW
@@ -248,6 +250,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--seeds", default=b.EVAL_SEEDS)
     a = p.parse_args(argv)
     b.check_connection_args(p, a)
+    if a.condition == "steps" and a.self_driven:
+        p.error("steps can't be --self-driven: its set_instruction would stop the policy writing its own subtasks")
     try:
         b.orders_for(a.condition, a.blocks)
     except ValueError as e:

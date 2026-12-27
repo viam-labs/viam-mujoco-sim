@@ -56,9 +56,15 @@ for the next. Order, layout, scoring and time limit are those of `seen` with the
 controller does not drop what it has already planned for the old sentence, which still plays out. No demo shows a
 single-block sentence with other blocks already in the bin, so every step after the first is a new situation for the
 policy. The row's `commands` gives each sentence sent, when (seconds since `running`), and `since_landed_s`, the
-time since the block before it was first seen in the bin and let go.
+time since the block before it was first seen in the bin and let go. It can't be run with `--self-driven`: the
+first `set_instruction` would stop the policy writing its own subtasks.
 
-`seen`, `wording`, `held_out` and `steps` rows also hold `picks`, every lift as colour and seconds, and
+`report.py` pairs `steps`, `seen` and `wording` of one run by seed and order (McNemar), so give it their files
+together and use the same `--blocks` or none. It also shows success at each position in the order, wrong-block
+picks and the medians of `empty_closed_s` and of the run's seconds.
+
+`seen`, `wording`, `held_out` and `steps` rows also hold `picks`, every lift as colour, seconds and `wanted` (the
+colour that was next to go in), and
 `empty_closed_s`, the time the gripper was under 90% open and holding nothing (empty, a full close reads about 2%),
 sampled at the poll rate.
 
@@ -106,7 +112,7 @@ for it) and `eval.py` marks it `error`; both stop after three failed seeds in a 
 | Upload labels | `tar -czf language-labels.tar.gz -C examples/language-blocks/labels .`, then `viam packages upload --org-id=<org-id> --name=language-blocks-labels --version=1 --type=ml_model --model-framework=unspecified --model-type=unspecified --path=language-labels.tar.gz` |
 | Ceiling | `expert.py --seeds 10000-10049 --no-capture`, and again with `--condition held_out` |
 | Baseline check | `eval.py --controller language-pi05 --condition seen --blocks 1 --seeds 6000-6019`: go on at 10 of 20 |
-| Evaluate | For each controller: `eval.py --controller <name> --condition seen`, then `wording`, then `held_out` (and `steps` to try one block at a time); add `--self-driven` for FineART-VLA |
+| Evaluate | For each controller: `eval.py --controller <name> --condition seen`, then `wording`, then `held_out`; add `--self-driven` for FineART-VLA. To try one block at a time, `--condition steps`, never `--self-driven` |
 | Steering | `eval.py --controller language-fineart --condition steer --self-driven` |
 | Subtask probe | `expert.py --seeds 5000-5021 --probe language-fineart-policy`: the share over `probe.jsonl`, successful expert episodes only, an empty subtask counting as a miss. A probed seed is not repeated |
 | Report | `uv run python examples/language-blocks/report.py examples/language-blocks/{eval-*,ceiling}.jsonl` |
