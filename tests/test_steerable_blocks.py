@@ -654,7 +654,8 @@ def test_one_state_and_one_instruction_call_for_one_motion(plans, replays):
     what is asked:
     - a wait for the jaws: standing still within 1 s of their opening or closing;
     - heights above 100 mm, which are drawn at random;
-    - up to 150 mm sideways over the 2 s: carries come from different places, by random midpoints."""
+    - up to 150 mm sideways over the 2 s: carries come from different places, by random midpoints. Never, though,
+      one frame standing still for all of the next 2 s while the other goes more than 20 mm sideways."""
     frames = {}  # (instruction, jaws, held colour, cell of the tool) -> [(yaw, tool, about, later positions)]
     for key, plan in plans.items():
         replay = replays[key]
@@ -674,13 +675,15 @@ def test_one_state_and_one_instruction_call_for_one_motion(plans, replays):
                     said.append((plan.task, len(path) - 1, sorted(places.values())))
                 for text, end, about in said:
                     cell = (text, grip, held and steer.colour_of(held), *(int(v // 10) for v in at))
-                    frames.setdefault(cell, []).append((yaw, at, about, path[i:min(end, i + 20) + 1]))
+                    until = min(end, i + 20) + 1
+                    stands = until - i == 21 and all(f[1] == at for f in replay.frames[i:until])
+                    frames.setdefault(cell, []).append((yaw, at, about, path[i:until], stands))
     compared = 0
     for (text, grip, held, *cell), mine in frames.items():
         near = [f for d in itertools.product((-1, 0, 1), repeat=3)
                 for f in frames.get((text, grip, held, *(c + v for c, v in zip(cell, d))), [])]
-        for yaw, at, about, path in mine:
-            for yaw2, at2, about2, path2 in near:
+        for yaw, at, about, path, stands in mine:
+            for yaw2, at2, about2, path2, _ in near:
                 if (abs(yaw - yaw2) > 8 or math.dist(at, at2) > 10 or len(about) != len(about2)
                         or any(math.dist(p, q) > 20 for p, q in zip(about, about2))):
                     continue
@@ -689,4 +692,5 @@ def test_one_state_and_one_instruction_call_for_one_motion(plans, replays):
                 two = [path2[n][j] - path2[0][j] for j in range(3)]
                 compared += 1
                 assert math.dist(one[:2], two[:2]) <= 150 and abs(one[2] - two[2]) <= 50, (text, at, one, two)
+                assert not (stands and n == 20 and math.hypot(*two[:2]) > 20), ("stands or goes", text, at, two)
     assert compared > 10_000
