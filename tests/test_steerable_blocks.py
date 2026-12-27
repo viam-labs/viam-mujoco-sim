@@ -5,6 +5,8 @@ import importlib.util
 import itertools
 import json
 import math
+import random
+import re
 import sys
 import time
 
@@ -63,6 +65,11 @@ def test_six_block_layouts_are_apart_in_the_start_area_and_quick():
         assert min(math.dist(p, q) for p, q in itertools.combinations(points, 2)) >= 105
     assert all(steer.layout(s) == layouts[s] for s in range(50))
     assert len({tuple(layout.values()) for layout in layouts}) == 2000
+
+
+def test_no_layout_has_more_than_six_blocks():
+    with pytest.raises(ValueError):
+        steer.layout(0, n=7)
 
 
 def test_three_block_layouts_have_one_of_each_colour():
@@ -197,3 +204,338 @@ def test_the_config_holds_two_bins_and_six_blocks():
         for dx, dy, z in itertools.product((-1, 1), (-1, 1), (b.TABLE_TOP_MM, b.BIN_RIM_MM)):
             corner = (frame["x"] + dx * b.BIN_HALF_MM, frame["y"] + dy * b.BIN_HALF_MM, z)
             assert steer.pixel(corner) is not None
+
+
+# -- commands and demo plans ------------------------------------------------------------
+
+HOME = (-134.0, 492.0, 332.0)  # about the UR5e's tool point at its own home
+SEEDS = {"sort": range(20000, 20120), "branch": range(21000, 21160),
+         "switch": range(22000, 22060), "recover": range(23000, 23060)}
+COMMANDS = json.loads((HERE / "commands.json").read_text())
+KINDS = {c["text"]: c["kind"] for c in COMMANDS["commands"]}
+POINT = re.compile(r" at \[(\d+), (\d+)\]")
+CLAUSE = re.compile(r"put the (red|green|blue) block in the (grey|yellow) bin")
+
+
+def plain(text):
+    """A span's text as commands.json has it."""
+    text = POINT.sub("", text)
+    text = re.sub(r"\b(red|green|blue)\b", "<colour>", text)
+    return re.sub(r"\b(grey|yellow)\b", "<bin>", text)
+
+
+def bin_at(x, y):
+    return next((n for n, (bx, by) in steer.BINS.items() if max(abs(x - bx), abs(y - by)) < b.BIN_HALF_MM), None)
+
+
+def positions(blocks, held, at):
+    """Every prop's centre in metres, as the simulator would give it."""
+    out = {n: [v / 1000 for v in p] for n, p in steer.PARKED.items()}
+    for name, (x, y, _) in blocks.items():
+        out[name] = [x / 1000, y / 1000, b.PLACE_Z_MM / 1000]
+    if held:
+        out[held] = [at[0] / 1000, at[1] / 1000, (at[2] - b.GRASP_Z_MM + b.PLACE_Z_MM) / 1000]
+    return out
+
+
+class Replay:
+    """A plan's track played on its start state, from the tool's path and the jaws alone: what is grasped and
+    released, and where. frames: one (t, tool, yaw, grip, held, blocks) each 0.1 s."""
+
+    def __init__(self, plan):
+        start = plan.start
+        blocks, held, grip = dict(start.blocks), start.held, start.grip
+        self.frames, self.moved = [], {held} - {None}
+        for tick in range(round(plan.track.t * 10) + 1):
+            at, yaw, wanted = plan.track.sample(tick / 10)
+            if wanted != grip and wanted == b.CLOSED and at[2] <= b.GRASP_Z_MM + 5:
+                near = [n for n, (x, y, turn) in blocks.items()
+                        if math.dist((x, y), at[:2]) < 10 and abs((turn - yaw + 45) % 90 - 45) < 10]
+                if near:
+                    held = near[0]
+                    self.moved.add(held)
+            elif wanted != grip and wanted == b.OPEN and held:
+                if not bin_at(*at[:2]):
+                    assert at[2] <= b.GRASP_Z_MM + 5, "let go of a block in mid-air"
+                blocks[held] = (at[0], at[1], yaw)
+                others = [p for n, p in blocks.items() if n != held]
+                assert all(math.dist(at[:2], p[:2]) >= 60 for p in others), "placed on another block"
+                held = None
+            grip = wanted
+            self.frames.append((tick / 10, at, yaw, grip, held, dict(blocks)))
+
+        self.start = (0.0, start.at, start.yaw, start.grip, start.held, start.blocks)
+
+    def at(self, t):
+        return self.frames[round(t * 10)]
+
+    def before(self, t):
+        """The frame a command starting at t is given in: the tool's place, and the jaws and blocks before
+        any change it makes at once."""
+        i = round(t * 10)
+        return (*self.frames[i][:3], *(self.frames[i - 1] if i else self.start)[3:])
+
+
+@pytest.fixture(scope="module")
+def plans():
+    return {(kind, seed): steer.episode_plan(kind, seed, HOME) for kind, seeds in SEEDS.items() for seed in seeds}
+
+
+@pytest.fixture(scope="module")
+def replays(plans):
+    return {key: Replay(plan) for key, plan in plans.items()}
+
+
+def every(plans, replays):
+    for key, plan in plans.items():
+        for span in plan.spans:
+            yield key, plan, replays[key], span
+
+
+def test_kind_of():
+    for kind, seeds in SEEDS.items():
+        assert {steer.kind_of(s) for s in seeds} == {kind}
+    for kind, first, last in (("sort", 24000, 24004), ("branch", 24010, 24015),
+                              ("switch", 24020, 24024), ("recover", 24030, 24033)):
+        assert {steer.kind_of(s) for s in range(first, last + 1)} == {kind}
+    for seed in (19999, 20120, 24005, 30000):
+        with pytest.raises(ValueError):
+            steer.kind_of(seed)
+
+
+def test_every_span_is_a_listed_command_with_enough_frames(plans, replays):
+    assert set(COMMANDS) == {"notes", "commands"}
+    for entry in COMMANDS["commands"]:
+        assert set(entry) == {"text", "kind", "ends"} and entry["kind"] in ("goal", "keep_going")
+    assert len(KINDS) == len(COMMANDS["commands"])
+    frames = dict.fromkeys(KINDS, 0.0)
+    for (kind, _), plan, _, span in every(plans, replays):
+        assert span.kind == "subtask" and plain(span.text) in KINDS, span.text
+        frames[plain(span.text)] += (span.end_s - span.start_s) * 10 * (0.5 if kind == "sort" else 1.0)
+    assert min(frames.values()) >= 750, frames
+    for plan in plans.values():
+        assert plan.commands == [s.text for s in plan.spans]
+
+
+def test_spans_cover_the_track_and_hold_or_keep_going(plans, replays):
+    for (kind, seed), plan, replay, span in every(plans, replays):
+        tool = [replay.frames[i][1] for i in range(round(span.start_s * 10), round(span.end_s * 10) + 1)]
+        steps = [math.dist(p, q) for p, q in itertools.pairwise(tool)]
+        if KINDS[plain(span.text)] == "goal":
+            if not span.interrupted:
+                assert len(steps) >= 20 and max(steps[-20:]) == 0, (seed, span.text)
+            continue
+        assert not span.interrupted and span.end_s - span.start_s >= 3.0 - 1e-9
+        axis, sign = {"move left": (1, 1), "move right": (1, -1), "move forward": (0, 1), "move back": (0, -1),
+                      "move up": (2, 1), "move down": (2, -1)}[span.text]
+        edge = (steer.WORK_X_MM, steer.WORK_Y_MM, steer.WORK_Z_MM)[axis][sign > 0]
+        moving = [s for s in steps if s > 0]
+        assert moving and steps[:len(moving)] == moving, "it starts at once and stops only at the end"
+        assert all(50 <= s * 10 <= 60.001 for s in moving), (seed, span.text, moving[0] * 10)
+        for i in range(3):
+            assert tool[-1][i] - tool[0][i] == pytest.approx(sign * sum(moving) if i == axis else 0, abs=1e-6)
+        if len(moving) < len(steps):
+            assert tool[-1][axis] == pytest.approx(edge)
+        assert sign * (edge - tool[-1][axis]) >= -1e-6
+    for plan in plans.values():
+        assert plan.spans[0].start_s == 0 and plan.spans[-1].end_s == plan.track.t
+        assert all(a.end_s == z.start_s for a, z in zip(plan.spans, plan.spans[1:]))
+
+
+def test_only_switch_plans_cut_a_command_short(plans):
+    for (kind, seed), plan in plans.items():
+        assert sum(s.interrupted for s in plan.spans) == (kind == "switch"), seed
+
+
+def test_branch_pairs_share_a_start_and_differ_at_once(plans):
+    for seed in range(21000, 21160, 2):
+        one, two = plans["branch", seed], plans["branch", seed + 1]
+        assert one.start == two.start == steer.start_state(seed // 2)
+        assert POINT.sub("", one.commands[0]) != POINT.sub("", two.commands[0])
+        for plan in (one, two):
+            assert 3 <= len(plan.commands) <= 6
+
+
+def test_start_states_differ_and_are_safe():
+    states = [steer.start_state(seed) for seed in range(30000, 30048)]
+    assert len({repr(s) for s in states}) == 48
+    assert states == [steer.start_state(seed) for seed in range(30000, 30048)]
+    states += [steer.start_state(seed) for seed in range(500)]
+    for s in states:
+        assert 1 <= len(s.blocks) <= 6 and set(s.blocks) <= set(steer.NAMES)
+        for axis, limits in zip(s.at, (steer.WORK_X_MM, steer.WORK_Y_MM, steer.WORK_Z_MM)):
+            assert limits[0] <= axis <= limits[1] or bin_at(*s.at[:2]) or s.at[2] == b.GRASP_Z_MM
+        assert s.held is None or (s.grip == b.CLOSED and s.held in s.blocks)
+        binned = [(bin_at(x, y), steer.colour_of(n)) for n, (x, y, _) in s.blocks.items()
+                  if n != s.held and bin_at(x, y)]
+        assert len(binned) == len(set(binned))
+        verbs = {c.verb for c in steer.allowed(s)}
+        assert verbs & {"pick up", "put", "move above"} and verbs & {"move over", "open", "close"}
+        assert verbs & {f"move {d}" for d in ("left", "right", "forward", "back", "up", "down")}
+    for held, grip in ((False, b.OPEN), (False, b.CLOSED), (True, b.CLOSED)):
+        assert sum((s.held is not None) == held and s.grip == grip for s in states) > 30
+    assert sum(s.at[2] < 170 for s in states) > 50 and sum(s.at[2] > 250 for s in states) > 50
+
+
+def test_no_command_names_a_bin_holding_its_colour_and_three_blocks_move_at_most(plans, replays):
+    for (kind, seed), plan, replay, span in every(plans, replays):
+        _, _, _, _, held, blocks = replay.before(span.start_s)
+        named = next((n for n in steer.BINS if f"{n} bin" in span.text), None)
+        if named:
+            colour = next((c for c in b.COLOURS if f"{c} block" in span.text), None)
+            colour = colour or (held and steer.colour_of(held))
+            if colour:
+                assert (named, colour) not in {(bin_at(x, y), steer.colour_of(n))
+                                               for n, (x, y, _) in blocks.items() if n != held}, (seed, span.text)
+    for replay in replays.values():
+        assert len(replay.moved) <= 3
+
+
+def test_no_pick_or_put_with_the_jaws_closed_on_nothing_and_no_dropping(plans, replays):
+    for (kind, seed), plan, replay, span in every(plans, replays):
+        _, at, _, grip, held, _ = replay.before(span.start_s)
+        if grip == b.CLOSED and held is None:
+            assert not span.text.startswith(("pick up", "put")), (seed, span.text)
+        if span.text == "open the gripper" and held:
+            assert bin_at(*at[:2]) or at[2] <= b.GRASP_Z_MM + 5
+
+
+def test_recover_plans(plans, replays):
+    for seed in SEEDS["recover"]:
+        plan = plans["recover", seed]
+        start = plan.start
+        assert start.grip == b.CLOSED and start.held is None and start.at[2] == b.GRASP_Z_MM
+        assert plan.commands[:2] == ["open the gripper", "move up"] and len(plan.commands) == 3
+        colour = re.match(r"pick up the (red|green|blue) block", plan.commands[2]).group(1)
+        near = {n: math.dist(p[:2], start.at[:2]) for n, p in start.blocks.items()}
+        target = min(near, key=near.get)
+        assert steer.colour_of(target) == colour and 40 <= near[target] <= 75
+        assert all(d >= b.MIN_GAP_MM for n, d in near.items() if n != target)
+        assert replays["recover", seed].moved == {target}
+
+
+def test_switch_plans(plans, replays):
+    styles = set()
+    for seed in SEEDS["switch"]:
+        plan, replay = plans["switch", seed], replays["switch", seed]
+        first, second = plan.spans
+        assert first.interrupted and not second.interrupted
+        assert POINT.sub("", first.text) != POINT.sub("", second.text)
+        before, after = replay.before(first.start_s), replay.at(first.end_s)
+        assert before[4] == after[4], "cut before the target is lifted, or while it is still carried"
+        assert before[5] == after[5]
+        if before[4]:  # carrying: change bins
+            assert first.text.startswith("move over the") and not bin_at(*after[1][:2])
+            styles.add("carry")
+        else:
+            assert first.text.startswith(("pick up", "put"))
+            assert all(f[3] == b.OPEN for f in replay.frames[:round(first.end_s * 10) + 1])
+            colours = [re.search(r"(red|green|blue) block", s.text).group(1) for s in (first, second)]
+            styles.add("block" if colours[0] != colours[1] else "bin")
+    assert styles == {"carry", "block", "bin"}
+
+
+def test_sort_plans(plans, replays):
+    clauses, started_binned = set(), 0
+    for (kind, seed), plan in plans.items():
+        if kind != "sort":
+            assert plan.task is None
+            continue
+        parts = plan.task.split(", then ")
+        assert 1 <= len(parts) <= 3 and all(CLAUSE.fullmatch(p) for p in parts), plan.task
+        clauses.add(len(parts))
+        assert [POINT.sub("", t) for t in plan.commands] == [
+            t for p in parts for t in (f"pick up the {CLAUSE.fullmatch(p).group(1)} block", p)]
+        started_binned += any(bin_at(x, y) for x, y, _ in plan.start.blocks.values())
+        final = replays["sort", seed].frames[-1][5]
+        for colour, name in (CLAUSE.fullmatch(p).groups() for p in parts):
+            assert any(steer.colour_of(n) == colour and bin_at(x, y) == name for n, (x, y, _) in final.items())
+    assert clauses == {1, 2, 3} and started_binned > 20
+    assert any(plans["sort", s].start.at == HOME for s in SEEDS["sort"])
+    assert {len(plans["sort", s].start.blocks) for s in SEEDS["sort"]} == set(range(1, 7))
+
+
+def test_done_is_true_at_the_end_of_each_command_and_false_when_cut_short(plans, replays):
+    for (kind, seed), plan, replay, span in every(plans, replays):
+        _, at, _, grip, held, blocks = replay.before(span.end_s)
+        got = steer.done(span.command, span.before, positions(blocks, held, at), held is not None, grip, at)
+        assert got is (not span.interrupted), (seed, span.text)
+        assert span.command.text == span.text and span.before.at == replay.at(span.start_s)[1]
+
+
+def test_done_is_false_before_a_goal_command_starts(plans, replays):
+    for (kind, seed), plan, replay, span in every(plans, replays):
+        _, at, _, grip, held, blocks = replay.before(span.start_s)
+        if span.text.startswith(("move left", "move right", "move forward", "move back", "move up",
+                                 "move down", "hold")) or (grip == b.CLOSED and span.text.startswith("close")):
+            continue
+        if span.text.startswith("pick up") and held:
+            continue
+        assert not steer.done(span.command, span.before, positions(blocks, held, at), held is not None, grip,
+                              at), (seed, span.text)
+
+
+def test_commands_are_pointed_about_a_third_of_the_time(plans, replays):
+    pointed = total = 0
+    for _, _, replay, span in every(plans, replays):
+        if "<" not in plain(span.text):
+            assert not POINT.search(span.text)
+            continue
+        total += 1
+        found = POINT.search(span.text)
+        if found:
+            pointed += 1
+            assert all(0 <= int(v) <= 255 for v in found.groups())
+            _, at, _, _, held, blocks = replay.before(span.start_s)
+            if span.command.verb == "move over":
+                x, y = steer.BINS[span.command.target]
+                point = (x, y, (b.TABLE_TOP_MM + b.BIN_RIM_MM) / 2)
+            else:
+                point = [v * 1000 for v in positions(blocks, held, at)[span.command.target]]
+            assert tuple(map(int, found.groups())) == steer.pixel(point), span.text
+    assert 0.25 <= pointed / total <= 0.40, pointed / total
+
+
+def test_a_point_off_the_picture_falls_back_to_the_plain_form():
+    state = steer.State((500.0, -70.0, 200.0), 0.0, b.OPEN, None, {"red-block": (2000.0, 0.0, 0.0)})
+    command = steer.Command("pick up the red block", "goal", "pick up", "red-block")
+    assert steer.pointed(command, state) == "pick up the red block"
+    seen = steer.State(state.at, 0.0, b.OPEN, None, {"red-block": (500.0, -70.0, 0.0)})
+    u, v = steer.pixel((500, -70, b.PLACE_Z_MM))
+    assert steer.pointed(command, seen) == f"pick up the red block at [{u}, {v}]"
+    put = steer.Command("put the red block in the grey bin", "goal", "put", "red-block")
+    assert steer.pointed(put, seen) == f"put the red block at [{u}, {v}] in the grey bin"
+
+
+def test_the_nearest_block_of_a_colour_for_a_plain_command():
+    blocks = {"red-block": (400.0, -200.0, 0.0), "red-block-2": (600.0, 50.0, 0.0)}
+    state = steer.State((590.0, 40.0, 250.0), 0.0, b.OPEN, None, blocks)
+    track, spans = b.Track([(0.0, state.at, state.yaw, state.grip)]), []
+    command = steer.Command("pick up the red block", "goal", "pick up", "red-block")
+    after = steer.perform(track, spans, state, command, random.Random(0))
+    assert after.held == "red-block-2" and spans[0].command.target == "red-block-2"
+
+
+def test_a_held_block_clears_the_blocks_and_rims_on_every_sideways_move(plans, replays):
+    half = b.BLOCK_MM / 2
+    for (kind, seed), replay in replays.items():
+        for before, now in zip(replay.frames, replay.frames[1:]):
+            at, held, blocks = now[1], now[4], now[5]
+            if math.dist(before[1][:2], at[:2]) < 1e-6:
+                continue
+            for point in (before[1], at):
+                if held is None:
+                    assert point[2] >= b.LOW_MM - 1e-6, (seed, now[0])
+                    continue
+                bottom = point[2] - b.GRASP_Z_MM + b.PLACE_Z_MM - half
+                for name, (x, y, _) in blocks.items():
+                    if name != held and math.dist((x, y), point[:2]) < 2 * half * math.sqrt(2) + 10:
+                        assert bottom >= b.TABLE_TOP_MM + b.BLOCK_MM + 10, (seed, now[0])
+                for x, y in steer.BINS.values():
+                    if max(abs(point[0] - x), abs(point[1] - y)) < b.BIN_HALF_MM + half * math.sqrt(2) + 10:
+                        assert bottom >= b.BIN_RIM_MM + 10 - 1e-6, (seed, now[0], point)
+
+
+def test_plans_are_the_same_every_time(plans):
+    for key in [("sort", 20000), ("branch", 21001), ("switch", 22002), ("recover", 23003)]:
+        assert steer.episode_plan(*key, HOME) == plans[key]
