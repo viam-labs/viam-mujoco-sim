@@ -322,7 +322,8 @@ def test_spans_cover_the_track_and_hold_or_keep_going(plans, replays):
         tool = [replay.frames[i][1] for i in range(round(span.start_s * 10), round(span.end_s * 10) + 1)]
         steps = [math.dist(p, q) for p, q in itertools.pairwise(tool)]
         if KINDS[plain(span.text)] == "goal":
-            if not span.interrupted:
+            # a sort sentence goes straight on from one clause to the next
+            if not span.interrupted and not (kind == "sort" and span is not plan.spans[-1]):
                 assert len(steps) >= 20 and max(steps[-20:]) == 0, (seed, span.text)
             continue
         assert not span.interrupted and span.end_s - span.start_s >= 3.0 - 1e-9
@@ -409,7 +410,7 @@ def test_recover_plans(plans, replays):
         colour = re.match(r"pick up the (red|green|blue) block", plan.commands[2]).group(1)
         near = {n: math.dist(p[:2], start.at[:2]) for n, p in start.blocks.items()}
         target = min(near, key=near.get)
-        assert steer.colour_of(target) == colour and 40 <= near[target] <= 75
+        assert steer.colour_of(target) == colour and 58 <= near[target] <= 75
         assert all(d >= b.MIN_GAP_MM for n, d in near.items() if n != target)
         assert replays["recover", seed].moved == {target}
 
@@ -444,8 +445,7 @@ def test_sort_plans(plans, replays):
         parts = plan.task.split(", then ")
         assert 1 <= len(parts) <= 3 and all(CLAUSE.fullmatch(p) for p in parts), plan.task
         clauses.add(len(parts))
-        assert [POINT.sub("", t) for t in plan.commands] == [
-            t for p in parts for t in (f"pick up the {CLAUSE.fullmatch(p).group(1)} block", p)]
+        assert [POINT.sub("", t) for t in plan.commands] == parts
         started_binned += any(bin_at(x, y) for x, y, _ in plan.start.blocks.values())
         final = replays["sort", seed].frames[-1][5]
         for colour, name in (CLAUSE.fullmatch(p).groups() for p in parts):
@@ -539,3 +539,154 @@ def test_a_held_block_clears_the_blocks_and_rims_on_every_sideways_move(plans, r
 def test_plans_are_the_same_every_time(plans):
     for key in [("sort", 20000), ("branch", 21001), ("switch", 22002), ("recover", 23003)]:
         assert steer.episode_plan(*key, HOME) == plans[key]
+
+
+def test_a_sort_plan_stands_still_only_for_the_jaws_and_at_the_end(plans, replays):
+    """Half the sort frames are trained on the whole sentence, where a pause between clauses would teach the
+    arm to stop."""
+    for seed in SEEDS["sort"]:
+        frames = replays["sort", seed].frames
+        still = 0
+        for before, now in itertools.pairwise(frames[:-20]):  # the last 2 s are the last clause's hold
+            still = still + 1 if before[1] == now[1] and before[3] == now[3] else 0
+            assert still <= 10, (seed, now[0])
+        assert len({f[1] for f in frames[-21:]}) == 1
+
+
+def test_a_pick_never_rises_from_over_its_block(plans, replays):
+    started_over = 0
+    for (kind, seed), _, replay, span in every(plans, replays):
+        if span.command.verb not in ("pick up", "put") or span.before.held:
+            continue
+        x, y, yaw = span.before.blocks[span.command.target]
+        over, height, start = False, 0.0, span.before.at
+        for i in range(round(span.start_s * 10), round(span.end_s * 10) + 1):
+            _, at, turned, _, held, _ = replay.frames[i]
+            if held:
+                break
+            here = math.dist(at[:2], (x, y))
+            if math.dist(start[:2], (x, y)) < 60 and start[2] >= b.LOW_MM - 1e-6:  # around it, not low
+                assert at[2] <= max(start[2], b.LOW_MM) + 1e-6, (seed, span.text, start, at)
+            if over:
+                assert at[2] <= height + 1e-6, (seed, span.text, at)
+            if here < 1 and abs(turned - yaw) < 5:
+                started_over += i == round(span.start_s * 10)
+                over, height = True, at[2]
+    assert started_over >= 10
+
+
+def clear_of_bins(at, yaw):
+    """Whether the open or closed gripper there is 10 mm or more from both bins' walls: 114 mm out from a bin's
+    centre; the jaws reach 76 mm along their line, 38 mm across it and 18 mm below the tool point."""
+    if at[2] - 18 >= b.BIN_RIM_MM + 10:
+        return True
+    h = math.radians(yaw)
+    reach = (76 * abs(math.cos(h)) + 38 * abs(math.sin(h)), 76 * abs(math.sin(h)) + 38 * abs(math.cos(h)))
+    return all(any(abs(at[i] - centre[i]) >= 114 + reach[i] + 10 for i in (0, 1)) for centre in steer.BINS.values())
+
+
+def in_work_area(at):
+    return steer.WORK_X_MM[0] <= at[0] <= steer.WORK_X_MM[1] and steer.WORK_Y_MM[0] <= at[1] <= steer.WORK_Y_MM[1]
+
+
+def test_every_start_is_clear_of_the_bins_and_recovery_starts_inside_the_work_area(plans):
+    states = [p.start for p in plans.values()] + [steer.start_state(s) for s in range(30000, 30500)]
+    states += [steer.episode_plan("recover", s, HOME).start for s in range(31000, 31048)]
+    for state in states:
+        assert clear_of_bins(state.at, state.yaw), state
+    for seed in (*SEEDS["recover"], *range(31000, 31048)):
+        state = steer.episode_plan("recover", seed, HOME).start
+        assert in_work_area(state.at), seed
+        for name, (x, y, turn) in state.blocks.items():
+            # beside its block: 10 mm between the jaws, 20 mm from their middle there, and the block
+            h = math.radians(state.yaw)
+            across = abs(-(x - state.at[0]) * math.sin(h) + (y - state.at[1]) * math.cos(h))
+            if math.dist((x, y), state.at[:2]) < b.MIN_GAP_MM:
+                assert across >= 20 + 27 + 10, (seed, name, across)
+
+
+def start_class(state):
+    jaws = "holding" if state.held else "open" if state.grip == b.OPEN else "empty"
+    return jaws, "table" if state.at[2] <= 40 else "low" if state.at[2] < 170 else "high"
+
+
+def test_no_start_class_gives_the_command_away(plans):
+    verbs = {}
+    for plan in plans.values():
+        for span in plan.spans:
+            verbs.setdefault(start_class(span.before), set()).add(span.command.verb)
+    assert ("empty", "table") in verbs
+    for found, seen in verbs.items():
+        assert len(seen) >= 3, (found, seen)
+
+
+def test_many_branches_start_closed_on_nothing_at_table_height(plans):
+    low = [p for (kind, _), p in plans.items() if kind == "branch" and start_class(p.start) == ("empty", "table")]
+    assert len(low) >= 20
+    assert all(p.start.at[2] == b.GRASP_Z_MM and in_work_area(p.start.at) for p in low)
+    assert len({p.spans[0].command.verb for p in low}) >= 4
+    assert sum(p.spans[0].command.verb == "open" for p in low) <= len(low) / 2
+
+
+def test_points_often_pick_the_farther_of_two(plans, replays):
+    far = near = 0
+    for (kind, seed), plan, _, span in every(plans, replays):
+        block_switch = kind == "switch" and seed % 3 == 0
+        if not (kind == "branch" or block_switch) or not POINT.search(span.text):
+            continue
+        if span.command.verb not in ("pick up", "put", "move above") or span.command.target == span.before.held:
+            continue
+        colour = steer.colour_of(span.command.target)
+        out = [n for n, p in span.before.blocks.items()
+               if steer.colour_of(n) == colour and n != span.before.held and not bin_at(*p[:2])]
+        if len(out) < 2:
+            continue
+        nearest = min(out, key=lambda n: math.dist(span.before.blocks[n][:2], span.before.at[:2]))
+        far, near = far + (span.command.target != nearest), near + (span.command.target == nearest)
+    assert far >= 10 and far >= near, (far, near)
+
+
+def test_one_state_and_one_instruction_call_for_one_motion(plans, replays):
+    """Two frames with the same instruction, the tool within 10 mm and 8 degrees, the same jaws and held colour,
+    and what the instruction is about within 20 mm, move alike over the next 2 s (or what is left of both). A
+    command is about its block; a sort frame counts a second time with the whole sentence, which runs on past
+    the command's end and is about every block there is. Differences that are allowed, being no different in
+    what is asked:
+    - a wait for the jaws: standing still within 1 s of their opening or closing;
+    - heights above 100 mm, which are drawn at random;
+    - up to 150 mm sideways over the 2 s: carries come from different places, by random midpoints."""
+    frames = {}  # (instruction, jaws, held colour, cell of the tool) -> [(yaw, tool, about, later positions)]
+    for key, plan in plans.items():
+        replay = replays[key]
+        changes = [f[0] for e, f in zip(replay.frames, replay.frames[1:]) if e[3] != f[3]]
+        changes += [0.0] if replay.frames[0][3] != plan.start.grip else []
+        path = [(*f[1][:2], min(f[1][2], 100.0)) for f in replay.frames]
+        for span in plan.spans:
+            for i in range(round(span.start_s * 10), round(span.end_s * 10)):
+                t, at, yaw, grip, held, blocks = replay.frames[i]
+                if at == replay.frames[i + 1][1] and any(abs(t - c) <= 1.0 + 1e-9 for c in changes):
+                    continue
+                places = {n: at[:2] if n == held else p[:2] for n, p in blocks.items()}
+                about_block = span.command.verb in ("pick up", "put", "move above")
+                said = [(POINT.sub("", span.text), round(span.end_s * 10),
+                         [places[span.command.target]] if about_block else [])]
+                if plan.task:
+                    said.append((plan.task, len(path) - 1, sorted(places.values())))
+                for text, end, about in said:
+                    cell = (text, grip, held and steer.colour_of(held), *(int(v // 10) for v in at))
+                    frames.setdefault(cell, []).append((yaw, at, about, path[i:min(end, i + 20) + 1]))
+    compared = 0
+    for (text, grip, held, *cell), mine in frames.items():
+        near = [f for d in itertools.product((-1, 0, 1), repeat=3)
+                for f in frames.get((text, grip, held, *(c + v for c, v in zip(cell, d))), [])]
+        for yaw, at, about, path in mine:
+            for yaw2, at2, about2, path2 in near:
+                if (abs(yaw - yaw2) > 8 or math.dist(at, at2) > 10 or len(about) != len(about2)
+                        or any(math.dist(p, q) > 20 for p, q in zip(about, about2))):
+                    continue
+                n = min(len(path), len(path2)) - 1
+                one = [path[n][j] - path[0][j] for j in range(3)]
+                two = [path2[n][j] - path2[0][j] for j in range(3)]
+                compared += 1
+                assert math.dist(one[:2], two[:2]) <= 150 and abs(one[2] - two[2]) <= 50, (text, at, one, two)
+    assert compared > 10_000

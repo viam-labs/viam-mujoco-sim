@@ -7,6 +7,7 @@ command ends in something visible and then holds still, or keeps going until the
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import random
@@ -107,11 +108,17 @@ KINDS = {c["text"]: c["kind"] for c in json.loads((HERE / "commands.json").read_
 DIRECTIONS = {"move left": (1, 1), "move right": (1, -1), "move forward": (0, 1), "move back": (0, -1),
               "move up": (2, 1), "move down": (2, -1)}
 WORK_MM = (WORK_X_MM, WORK_Y_MM, WORK_Z_MM)
-GOAL_HOLD_S = 2.0  # after every goal command, inside its span: what the policy sees of a command's end
+GOAL_HOLD_S = 2.0  # after a goal command, inside its span: what the policy sees of a command's end
 STILL_EXTRA_S = 2.0  # "hold still" lasts up to this much longer, for frames enough
 KEEP_GOING_S = (3.0, 6.0)
 KEEP_GOING_MM_S = 60.0
 POINTED_P = 1 / 3
+CLOSE_BY_MM = 60.0  # of a block, sideways: the arm is as good as over it
+FARTHER_P = 0.8  # of pointed commands with two of the colour to choose: without a point the nearest is meant
+# the 2F-85 from its tool point, and the bin's outer wall from its centre: what a start must keep clear
+JAWS_ALONG_MM, JAWS_ACROSS_MM, JAWS_BELOW_MM = 76.0, 38.0, 18.0
+BIN_OUTER_MM = 114.0
+CLEAR_MM = 10.0
 MIN_ROOM_MM = 40.0  # to the edge, for a direction to be given: the obedience test's least travel
 # lower than this beside a bin, moving sideways could meet its rim: the rim, 10 mm, and a held block below
 # the tool point, which is also more than the fingers reach
@@ -328,9 +335,16 @@ class _Motion:
 
     def pick(self, name: str) -> None:
         x, y, yaw = self.state.blocks[name]
-        if math.dist(self.state.at[:2], (x, y)) > 1:
-            self.lift(b.LOW_MM)
-        self.track.move((x, y, self.rng.uniform(*b.VARIED_APPROACH_MM)), yaw)
+        away = math.dist(self.state.at[:2], (x, y))
+        # already over it and lined up, as when a command is cut on the way down: straight on down, as every
+        # other demo does from there
+        if away > 1 or abs(self.state.yaw - yaw) > 5:
+            if away > 1:
+                self.lift(b.LOW_MM)  # off to the side and low
+            height = self.rng.uniform(*b.VARIED_APPROACH_MM)
+            if away < CLOSE_BY_MM:  # around it: no going back up
+                height = min(height, max(self.state.at[2], b.LOW_MM))
+            self.track.move((x, y, height), yaw)
         self.track.move((x, y, b.GRASP_Z_MM), yaw, b.DOWN_MM_S)
         self.track.hold(b.SETTLE_S)
         self.jaws(b.CLOSED, name, self.state.blocks)
@@ -414,14 +428,15 @@ class _Motion:
 
 
 def perform(track: b.Track, spans: list, state: State, command: Command, rng: random.Random,
-            cut_s: float | None = None) -> State:
+            cut_s: float | None = None, hold: bool = True) -> State:
     """Adds the command's motion to a track that stands at state, and its subtask span; returns the state at
-    the end. cut_s seconds in, if that is before the end, the motion stops and the span is interrupted."""
+    the end. cut_s seconds in, if that is before the end, the motion stops and the span is interrupted. hold:
+    a goal command's end is held still; off for all but the last clause of a sort sentence."""
     command = _resolve(command, state)
     start = track.t
     motion = _Motion(track, state, rng)
     motion.run(command)
-    if command.kind == "goal":
+    if command.kind == "goal" and hold:
         track.hold(GOAL_HOLD_S)
     interrupted = False
     if cut_s is not None and (end := round(start + cut_s, 1)) < track.t:
@@ -514,22 +529,49 @@ def _scene(rng: random.Random, seed: int, fewest: int, binned_p: float) -> dict:
     return blocks
 
 
-def _anywhere(rng: random.Random) -> tuple[float, float, float]:
-    return tuple(rng.uniform(*limits) for limits in WORK_MM)
+def _clear_of_bins(at: Sequence[float], yaw: float) -> bool:
+    """Whether the jaws there, open or closed, are clear of both bins' walls."""
+    if at[2] - JAWS_BELOW_MM >= b.BIN_RIM_MM + CLEAR_MM:
+        return True
+    cos, sin = abs(math.cos(math.radians(yaw))), abs(math.sin(math.radians(yaw)))
+    reach = (JAWS_ALONG_MM * cos + JAWS_ACROSS_MM * sin, JAWS_ALONG_MM * sin + JAWS_ACROSS_MM * cos)
+    return all(any(abs(at[i] - centre[i]) >= BIN_OUTER_MM + reach[i] + CLEAR_MM for i in (0, 1))
+               for centre in BINS.values())
+
+
+def _anywhere(rng: random.Random) -> tuple[tuple[float, float, float], float]:
+    """A tool point in the work area and a yaw, clear of the bins."""
+    while True:
+        at, yaw = tuple(rng.uniform(*limits) for limits in WORK_MM), _yaw(rng)
+        if _clear_of_bins(at, yaw):
+            return at, yaw
 
 
 def _yaw(rng: random.Random) -> float:
     return rng.uniform(-b.MAX_YAW_DEG, b.MAX_YAW_DEG)
 
 
-def start_state(seed: int) -> State:
-    """Where a branch pair or an obedience run starts: high or low, over a block or not, the gripper open,
-    closed on nothing or holding a block."""
-    rng = random.Random(f"start {seed}")
-    blocks = _scene(rng, seed, 2, 0.2)
-    state = State(_anywhere(rng), _yaw(rng), b.OPEN, None, blocks)
+def _beside(rng: random.Random, blocks: dict, name: str) -> tuple[tuple[float, float, float], float] | None:
+    """A tool point and yaw at table height just beside a block, as after a grasp that missed it: to the side
+    of the jaws' line, so neither closing nor opening there touches it. None if that isn't clear of the other
+    blocks and the bins, inside the work area."""
+    x, y, turn = blocks[name]
+    yaw = turn + rng.uniform(-5.0, 5.0)
+    along, across = rng.uniform(-10.0, 10.0), rng.choice((-1, 1)) * rng.uniform(58.0, 72.0)
+    cos, sin = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+    at = (x + along * cos - across * sin, y + along * sin + across * cos, b.GRASP_Z_MM)
+    inside = all(low <= v <= high for v, (low, high) in zip(at, (WORK_X_MM, WORK_Y_MM)))
+    apart = all(math.dist(at[:2], p[:2]) >= b.MIN_GAP_MM for n, p in blocks.items() if n != name)
+    return (at, yaw) if inside and apart and _clear_of_bins(at, yaw) else None
+
+
+def _start_pose(rng: random.Random, blocks: dict, mode: float) -> State | None:
+    """One try at a start of the kind mode picks; None if there is no room for it."""
     outside = [n for n in blocks if not bin_of(blocks[n])]
-    mode = rng.random()
+    if 0.3 <= mode < 0.5:  # at table height beside a block: as often as not the scene a recovery starts in
+        pose = _beside(rng, blocks, rng.choice(outside))
+        return pose and State(*pose, b.CLOSED if mode < 0.45 else b.OPEN, None, blocks)
+    state = State(*_anywhere(rng), b.OPEN, None, blocks)
     if mode < 0.3:
         held = rng.choice(outside)
         state = replace(state, grip=b.CLOSED, held=held)
@@ -547,7 +589,20 @@ def start_state(seed: int) -> State:
     # closed on nothing over the only colour out, no command about a block would be left
     elsewhere = any(not any(_over_block(state, n) for n in _outside(state, c))
                     for c in {colour_of(n) for n in outside})
-    return replace(state, grip=b.CLOSED if mode < 0.5 and elsewhere else b.OPEN)
+    return replace(state, grip=b.CLOSED if mode < 0.65 and elsewhere else b.OPEN)
+
+
+def start_state(seed: int) -> State:
+    """Where a branch pair or an obedience run starts: high, low or at table height, over a block, beside one
+    or neither, the gripper open, closed on nothing or holding a block."""
+    rng = random.Random(f"start {seed}")
+    mode = rng.random()
+    for tries in itertools.count():
+        if tries % 50 == 0:  # these blocks may leave no room for it
+            blocks = _scene(rng, seed, 2, 0.2)
+        state = _start_pose(rng, blocks, mode)
+        if state and _clear_of_bins(state.at, state.yaw):
+            return state
 
 
 def _draw(state: State, rng: random.Random, moved: Collection[str] = ()) -> Command:
@@ -560,14 +615,24 @@ def _draw(state: State, rng: random.Random, moved: Collection[str] = ()) -> Comm
         if not (takes and takes not in moved and len(moved) >= MOVED_MOST):
             commands.append(c)
     verb = rng.choice(sorted({c.verb for c in commands}))
-    return _point(rng.choice([c for c in commands if c.verb == verb]), state, rng)
+    return _point(rng.choice([c for c in commands if c.verb == verb]), state, rng, farther=True, moved=moved)
 
 
-def _point(command: Command, state: State, rng: random.Random) -> Command:
-    """Perhaps the pointed form; else the plain one, with the block it means."""
-    if rng.random() < POINTED_P:
-        return replace(command, text=pointed(command, state))
-    return _resolve(command, state)
+def _point(command: Command, state: State, rng: random.Random, farther: bool = False,
+           moved: Collection[str] = ()) -> Command:
+    """Perhaps the pointed form; else the plain one, with the block it means. farther: a pointed command with
+    two of the colour to choose mostly names the one a plain command wouldn't, so the point has to be read."""
+    if rng.random() >= POINTED_P:
+        return _resolve(command, state)
+    if farther and command.verb in ("pick up", "put", "move above") and command.target != state.held:
+        out = _outside(state, colour_of(command.target))
+        if len(out) == 2:
+            near = _nearest(out, state)
+            far = next(n for n in out if n != near)
+            name = far if rng.random() < FARTHER_P else near
+            if command.verb == "move above" or name in moved or len(moved) < MOVED_MOST:
+                command = replace(command, target=name)
+    return replace(command, text=pointed(command, state))
 
 
 def _plain(text: str) -> str:
@@ -587,7 +652,7 @@ def _sort_plan(seed: int, home) -> Plan:
     blocks = _scene(rng, seed, 1, 0.25)
     at, yaw = tuple(home), b.HOME_YAW_DEG
     if rng.random() < b.VARIED_START_P:
-        at, yaw = _anywhere(rng), _yaw(rng)
+        at, yaw = _anywhere(rng)
     state = start = State(at, yaw, b.OPEN, None, blocks)
     track, spans = _new_plan(start)
     clauses = []
@@ -601,8 +666,10 @@ def _sort_plan(seed: int, home) -> Plan:
         name = _nearest(_outside(state, colour), state)
         put = _command("put the <colour> block in the <bin> bin", "put", name, colour, bin_name)
         clauses.append(put.text)
-        for command in (_command("pick up the <colour> block", "pick up", name, colour), put):
-            state = perform(track, spans, state, _point(command, state, rng), rng)
+        # no pause between clauses: half the sort frames are trained on the whole sentence
+        state = perform(track, spans, state, _point(put, state, rng), rng, hold=False)
+    track.hold(GOAL_HOLD_S)
+    spans[-1] = replace(spans[-1], end_s=track.t)
     return _finish(track, spans, start, ", then ".join(clauses))
 
 
@@ -644,7 +711,7 @@ def _switch_plan(seed: int) -> Plan:
     style = ("block", "bin", "carry")[seed % 3]  # what changes: the block, its bin before or after the lift
     while True:
         blocks = _scene(rng, seed, 2, 0.15)
-        state = State(_anywhere(rng), _yaw(rng), b.OPEN, None, blocks)
+        state = State(*_anywhere(rng), b.OPEN, None, blocks)
         outside = [n for n in blocks if not bin_of(blocks[n])]
         in_bins = {colour_of(n) for n in blocks if bin_of(blocks[n])}
         free = [n for n in outside if colour_of(n) not in in_bins]  # either bin will do
@@ -672,7 +739,7 @@ def _switch_plan(seed: int) -> Plan:
                     rng.choice((_command(over, "move over", new, bin_name=new),
                                 _command(put, "put", a, colour_of(a), new)))]
     start = state
-    first = _point(commands[0], state, rng)
+    first = _point(commands[0], state, rng, farther=style == "block")
     track, spans = _new_plan(start)
     where_to_cut = rng.random()  # drawn first: the dry run and the run must draw the same
     trial = _dry_run(track, state, first, rng)
@@ -687,25 +754,19 @@ def _switch_plan(seed: int) -> Plan:
     second = commands[1]
     if second.verb != "move over" and state.held is None:  # plain means the nearest from here
         second = replace(second, target=_nearest(_outside(state, _colour_in(second.text)), state))
-    perform(track, spans, state, _point(second, state, rng), rng)
+    perform(track, spans, state, _point(second, state, rng, farther=style == "block"), rng)
     return _finish(track, spans, start)
 
 
 def _recover_plan(seed: int) -> Plan:
     """The jaws just closed on nothing beside a block; the missed approach itself is not shown."""
     rng = random.Random(f"recover {seed}")
-    while True:
+    pose = None
+    while not pose:
         blocks = _scene(rng, seed, 1, 0.15)
         name = rng.choice([n for n in blocks if not bin_of(blocks[n])])
-        x, y, turn = blocks[name]
-        yaw = turn + rng.uniform(-5.0, 5.0)
-        # to the side of the jaws' line, so neither closing nor opening touched it
-        along, across = rng.uniform(-10.0, 10.0), rng.choice((-1, 1)) * rng.uniform(50.0, 70.0)
-        heading = math.radians(yaw)
-        at = (x + along * math.cos(heading) - across * math.sin(heading),
-              y + along * math.sin(heading) + across * math.cos(heading), b.GRASP_Z_MM)
-        if all(math.dist(at[:2], p[:2]) >= b.MIN_GAP_MM for n, p in blocks.items() if n != name):
-            break
+        pose = _beside(rng, blocks, name)
+    at, yaw = pose
     state = start = State(at, yaw, b.CLOSED, None, blocks)
     track, spans = _new_plan(start)
     state = perform(track, spans, state, _command("open the gripper", "open"), rng)
