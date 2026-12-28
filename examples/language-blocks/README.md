@@ -12,7 +12,7 @@ writing its own subtasks.
 | `expert.py` | Records demonstrations, measures the expert's ceiling, probes a policy's subtasks |
 | `package_labels.py` | Makes the labels package from `episodes.jsonl` |
 | `eval.py`, `report.py` | Run a `vla:controller` under one condition; tabulate results |
-| `steerable-blocks.json`, `commands.json`, `steer*.py` | A second scene and demos for following short commands ([Steering demos](#steering-demos)) |
+| `steerable-blocks.json`, `commands.json`, `steer*.py` | A second scene, demos for following short commands ([Steering demos](#steering-demos)) and the tests of it ([Steering tests](#steering-tests)) |
 
 ## Tasks, seeds and conditions
 
@@ -195,6 +195,7 @@ forms (`at [x, y]`) mean and what not to send. Give a planner that file.
 | `steer.py` | Layouts, start states, the commands and when each is done, the expert's demo plans |
 | `steer_expert.py` | Records the demos |
 | `steer_labels.py` | Makes one labels package from these demos and the ones above |
+| `steer_eval.py`, `steer_report.py` | Run a `vla:controller` on the steering tests; pass or fail |
 
 | Kind | Seeds | Rehearsal seeds | What the demo shows |
 |---|---|---|---|
@@ -223,6 +224,58 @@ Five episodes in a row with a command not done stop the script (seeds that had f
 Rehearsal seeds never go into the package. The training dataset is made as under [Dataset](#dataset), from
 `steer-labels/episodes.txt`, which lists the episodes of both sets. Its `command_tasks.json` names the placeholder
 task, which `lerobot-training` needs `--label_command_fraction` above 0 to use.
+
+## Steering tests
+
+`steer_eval.py` tests a `vla:controller` on the machine from `steerable-blocks.json`. A script gives the commands
+and judges them from the simulator's true state, and the controller needs the same `squeeze` 10 as ever
+([configs](#policy-and-controller-configs)). Each run puts the scene in its start state as the recorder does,
+starts the controller, watches and stops it. Times count from the controller's first streamed point.
+
+| Test | Seeds | Conditions | A run succeeds if | The test passes if |
+|---|---|---|---|---|
+| `obey` | 30000-30047 | `move`, `block`, `jaws_or_bin`: one command each from one start pose | it does that within 4 s | 80% of runs, and all three on 70% of poses |
+| `obey` | 30100-30119 | `still` (`hold still`), `point` (one of two blocks of a colour) | as above | reported only |
+| `recover` | 31000-31047 | `none`: left on `pick up the <colour> block`. `commands`: `open the gripper`, `move up`, then that | the colour is lifted within 30 s | `commands` wins by 20 points, McNemar p < 0.05 |
+| `long` | 32000-32047 | `full`: one six-clause sentence. `blocks`: one `put` at a time. `blocks_recover`: and recovery | all six are placed within 180 s | `blocks_recover` places at least 1 block more than `full`, sign-flip p < 0.05 |
+| no harm | 12000-12047 | `eval.py --condition seen --blocks 3`, on `language-blocks.json` | as `eval.py` | 32 of 48 |
+
+What `obey` asks for, per seed, is fixed: only commands that are safe in that pose, not already done and not about
+a target within 60 mm sideways, and each verb equally often (8 of each direction; 16 of `pick up`, `put`,
+`move above`, `open`, `close`, `move over`). The pose is `steer.start_state(seed)` where it can take the seed's
+commands, else `start_state(seed + k * 100000)`: `pick up` and `put` need open, empty jaws, so 20 of the 48 are
+such substitutes, and few hold a block. The rules:
+
+- a direction: at least 40 mm of net travel, within 45° of it;
+- a block or bin: the command's own end (`steer.done`), or at least 40 mm of sideways travel with the named
+  target closer in angle than every other block outside the bins (or the other bin), and within 45°;
+- `open`, `close`: the jaws got there; `hold still`: never 20 mm from the start.
+
+A recovery command is followed by the next once it has finished (`move up`: at the top of the work area) or after
+5 s; jaws still closed on nothing get `open the gripper` again, never a `pick up`. `none` is the one case that
+asks for a block with the jaws closed on nothing, on purpose.
+
+In `long`, the three conditions share the seed's layout and order of the six (colour, bin) places. The score is
+the places filled at rest, so either block of a colour fills its place and a second one in the same bin adds
+nothing. With one command at a time, the next is sent when the last is done, or when a block of its colour goes
+into the other bin or off the table: that place is not asked for again, and a bin that already holds the colour is
+never named. `blocks_recover` recovers after 3 s closed on nothing and then sends the same `put` again.
+
+```sh
+e=examples/language-blocks
+uv run python $e/steer_eval.py --controller language-steer --test obey      # 184 runs, about 1 h
+uv run python $e/eval.py --controller language-steer --condition seen --blocks 3 --seeds 12000-12047  # old scene
+uv run python $e/steer_eval.py --controller language-steer --test recover   # 96 runs, about 1 h; only if obey passed
+uv run python $e/steer_eval.py --controller language-steer --test long      # 144 runs, up to 8 h; only if obey passed
+# the current pi0.5, for comparison, on 20 poses
+uv run python $e/steer_eval.py --controller language-pi05 --test obey --condition move block jaws_or_bin --seeds 30000-30019
+uv run python $e/steer_eval.py --controller language-pi05 --test recover --seeds 31000-31019
+uv run python $e/steer_report.py $e/steer-*-{obey,recover,long}.jsonl $e/eval-*-seen.jsonl
+```
+
+Rows go to `steer-<controller>-<test>.jsonl`; a rerun runs only what is missing or ended in an error, so move the
+file away before measuring a retrained model. Runs are shuffled. `steer_report.py` counts each condition's own
+seeds, and calls a test with fewer than 48 of them `incomplete`.
 
 ## Training
 

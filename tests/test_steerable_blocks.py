@@ -11,6 +11,7 @@ import re
 import signal
 import sys
 import time
+from collections import Counter
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -41,6 +42,7 @@ def load(name="steer"):
 steer = load()
 b = steer.b
 steer_expert, steer_labels, wordings = load("steer_expert"), load("steer_labels"), load("wordings")
+report_module, steer_eval, steer_report = load("report"), load("steer_eval"), load("steer_report")
 
 
 def config(name="steerable-blocks.json"):
@@ -1151,3 +1153,676 @@ def test_the_training_script_reads_the_demos_labels(tmp_path):
     tasks = [r["task"] for r in rows]
     words = labels.wordings(paraphrases, tasks, command_tasks)
     assert len(words[tasks[0]]) == 11 and words[steer.COMMAND_TASK] == [steer.COMMAND_TASK]
+
+
+# -- steer_eval.py: the drawn commands and the rules -------------------------------------
+
+
+OBEY = range(30000, 30048)
+MAIN = ("move", "block", "jaws_or_bin")
+
+
+def target_distances(state, command):
+    """How far the tool is, sideways, from what the command is about: every block or bin that would do."""
+    if command.verb == "move over":
+        return [math.dist(state.at[:2], steer.BINS[command.target])]
+    if command.verb not in ("pick up", "put", "move above"):
+        return []
+    colour = next(c for c in b.COLOURS if f"{c} block" in command.text)
+    names = [command.target] if " at [" in command.text else steer._outside(state, colour)
+    return [math.dist(state.at[:2], state.blocks[n][:2]) for n in names]
+
+
+def check_case(seed, state, command):
+    assert state in [steer.start_state(seed + k * 100_000) for k in range(200)]
+    texts = {steer.pointed(c, state) if " at [" in command.text else c.text for c in steer.allowed(state)}
+    assert command.text in texts
+    places = positions(state.blocks, state.held, state.at)
+    assert not steer.done(command, state, places, state.held is not None,
+                          100.0 if state.grip == b.OPEN else 0.0, state.at)
+    assert all(d >= 60 for d in target_distances(state, command)), (seed, command.text)
+    assert not (command.verb == "close" and state.at[2] < b.LOW_MM)  # commands.json's do_not_send
+
+
+def test_obey_commands_are_safe_new_and_balanced_over_one_pose_each():
+    cases = {(seed, c): steer_eval.obey_case(seed, c) for seed in OBEY for c in MAIN}
+    for (seed, condition), (state, command) in cases.items():
+        check_case(seed, state, command)
+        assert state == cases[seed, "move"][0]  # one start pose, three commands
+        assert " at [" not in command.text
+    verbs = {c: Counter(cases[seed, c][1].verb for seed in OBEY) for c in MAIN}
+    assert set(verbs["move"]) == set(steer.DIRECTIONS)
+    assert set(verbs["block"]) == {"pick up", "put", "move above"}
+    assert set(verbs["jaws_or_bin"]) == {"open", "close", "move over"}
+    for counts in verbs.values():
+        assert max(counts.values()) - min(counts.values()) <= 1, counts
+    for seed in OBEY:  # a put with nothing held is a block command
+        state, command = cases[seed, "block"]
+        assert command.verb != "put" or state.held is None
+    # the pose is the seed's own wherever the balance lets it be
+    assert sum(cases[s, "move"][0] == steer.start_state(s) for s in OBEY) >= 24
+
+
+def test_still_and_point_have_twenty_runs_and_point_at_one_of_two():
+    farther = 0
+    for seed in range(30100, 30120):
+        state, command = steer_eval.obey_case(seed, "still")
+        assert command.text == "hold still" and state == steer.start_state(seed)
+        state, command = steer_eval.obey_case(seed, "point")
+        check_case(seed, state, command)
+        assert " at [" in command.text and command.verb in ("pick up", "put", "move above")
+        both = steer._outside(state, steer.colour_of(command.target))
+        assert len(both) == 2 and command.target in both
+        # far enough apart from here that going for the other one can't pass
+        one, two = ([p - q for p, q in zip(state.blocks[n][:2], state.at)] for n in both)
+        angle = math.degrees(math.acos(sum(p * q for p, q in zip(one, two)) / math.hypot(*one) / math.hypot(*two)))
+        assert angle >= 45, (seed, angle)
+        farther += command.target != steer._nearest(both, state)
+    assert 5 <= farther <= 15
+
+
+def place(x, y, z=30.0):
+    return [x / 1000, y / 1000, z / 1000]
+
+
+def world(**blocks):
+    """True positions: the named blocks where given (x mm, y mm), the rest parked."""
+    out = {n: [v / 1000 for v in p] for n, p in steer.PARKED.items()}
+    return out | {n.replace("_", "-"): place(*xy) for n, xy in blocks.items()}
+
+
+FROM = (500.0, -100.0, 200.0)
+
+
+def moved(mm, heading, up=0.0):
+    """FROM displaced mm along heading degrees (0 is +x), tilted up degrees."""
+    flat = mm * math.cos(math.radians(up))
+    return (FROM[0] + flat * math.cos(math.radians(heading)), FROM[1] + flat * math.sin(math.radians(heading)),
+            FROM[2] + mm * math.sin(math.radians(up)))
+
+
+def obeyed(command, end, places=None, done=False, furthest=None):
+    state = state_of(FROM, b.OPEN, None, {})
+    return steer_eval.obeyed(command, state, places or world(), FROM, end,
+                             math.dist(FROM, end) if furthest is None else furthest, done)
+
+
+def command_of(text, verb, target=None):
+    return steer.Command(text, "goal", verb, target)
+
+
+def test_a_direction_needs_40_mm_within_45_degrees():
+    left = command_of("move left", "move left")  # +y
+    assert obeyed(left, moved(40.1, 90)) and not obeyed(left, moved(39.9, 90))
+    assert obeyed(left, moved(60, 90 + 44)) and not obeyed(left, moved(60, 90 + 46))
+    assert obeyed(left, moved(60, 90, up=44)) and not obeyed(left, moved(60, 90, up=46))
+    up = command_of("move up", "move up")
+    assert obeyed(up, (500, -100, 241)) and not obeyed(up, (500, -100, 159))
+    assert not obeyed(left, moved(60, -90))  # the other way
+
+
+def test_a_block_command_is_met_by_moving_at_it_and_no_other():
+    pick = command_of("pick up the red block", "pick up", "red-block")
+    ahead = (700, -100)  # heading 0 from FROM
+    places = world(red_block=ahead, green_block=(500, 100))  # green at heading 90
+    assert obeyed(pick, moved(40.1, 0), places) and not obeyed(pick, moved(39.9, 0), places)
+    assert obeyed(pick, moved(60, 44), places)
+    assert not obeyed(pick, moved(60, 46), places)  # green is closer in angle from here
+    alone = world(red_block=ahead)
+    assert obeyed(pick, moved(60, 44), alone) and not obeyed(pick, moved(60, 46), alone)
+    # height doesn't count: only the sideways travel
+    assert not obeyed(pick, moved(60, 0, up=60), places)
+    assert obeyed(pick, FROM, places, done=True)  # the command's own end will do
+    # either block of the colour; a block in a bin is no one's target
+    both = world(red_block=ahead, red_block_2=(500, -300), green_block=(500, 100))
+    assert obeyed(pick, moved(60, 0), both) and obeyed(pick, moved(60, -90), both)
+    binned = world(red_block=ahead, green_block=steer.BINS["grey"])
+    assert obeyed(pick, moved(60, 40), binned)
+
+
+def test_a_pointed_command_takes_only_the_block_pointed_at():
+    pointed = command_of("pick up the red block at [1, 2]", "pick up", "red-block-2")
+    places = world(red_block=(700, -100), red_block_2=(500, -300))
+    assert obeyed(pointed, moved(60, -90), places) and not obeyed(pointed, moved(60, 0), places)
+
+
+def test_a_bin_command_is_met_by_moving_at_that_bin():
+    over = command_of("move over the yellow bin", "move over", "yellow")
+    assert obeyed(over, moved(60, -90)) and not obeyed(over, moved(60, 90))
+    assert not obeyed(over, moved(60, -90 + 46)) and not obeyed(over, moved(39.9, -90))
+
+
+def test_the_jaws_must_move_and_hold_still_must_stay():
+    for verb in ("open", "close"):
+        command = command_of(f"{verb} the gripper", verb)
+        assert obeyed(command, FROM, done=True) and not obeyed(command, moved(60, 0))
+    still = command_of("hold still", "hold still")
+    assert obeyed(still, moved(19.9, 0)) and not obeyed(still, moved(20.1, 0))
+    assert not obeyed(still, FROM, furthest=25.0)  # out and back is not holding still
+
+
+def test_long_is_six_clauses_one_block_of_each_colour_per_bin():
+    orders = set()
+    for seed in range(32000, 32048):
+        blocks, clauses = steer_eval.long_case(seed)
+        assert blocks == steer.layout(seed)
+        assert sorted(clauses) == sorted(itertools.product(b.COLOURS, steer.BINS))
+        orders.add(tuple(clauses))
+        full = steer_eval.long_instruction(clauses)
+        assert full.split(", then ") == [f"put the {c} block in the {n} bin" for c, n in clauses]
+    assert len(orders) > 40
+
+
+# -- steer_eval.py, against a fake controller --------------------------------------------
+
+
+class Policy:
+    """A vla:controller and its policy: act(cell, text, t) runs on every status poll, t seconds after the
+    first streamed point, which comes first_point_s after start."""
+
+    def __init__(self, cell, act=None, first_point_s=1.0):
+        self.cell, self.act, self.first_point_s = cell, act or (lambda *_: None), first_point_s
+        self.texts = []  # (seconds after the first streamed point, instruction)
+        self.began = None
+        self.text = ""
+        self.stops = 0
+        self.state = None  # overrides what status says
+        self.fail = set()  # commands that raise
+
+    def t(self):
+        return self.cell.clock.monotonic() - self.began - self.first_point_s
+
+    async def do_command(self, command, **kwargs):
+        verb = command["command"]
+        if verb in self.fail:
+            raise RuntimeError(f"{verb} failed at sekrit")
+        self.cell.log.append((verb, self.cell.clock.time(), command))
+        if verb == "stop":
+            self.began, self.stops = None, self.stops + 1
+        elif verb == "start":
+            self.began, self.text = self.cell.clock.monotonic(), command["task"]
+            self.texts.append((0.0, self.text))
+        elif verb == "set_instruction":
+            self.text = command["text"]
+            self.texts.append((self.t(), self.text))
+        elif verb == "status":
+            t = self.t()
+            if t >= 0:
+                self.act(self.cell, self.text, t)
+            return {"state": self.state or ("running" if t >= -0.5 else "waiting_for_policy"),
+                    "stream_points_sent": int(t * 10) + 1 if t >= 0 else 0, "last_error": ""}
+        return {}
+
+
+def evaluate(cell, policy, test, seed, condition):
+    cell.resources["vla"] = policy
+    args = steer_eval.parse_args(["addr", "id", "sekrit", "--controller", "vla", "--test", test])
+    return asyncio.run(steer_eval.episode(cell, "vla", test, seed, condition, cell.clock, args))
+
+
+def seed_of(condition, verb):
+    return next(s for s in OBEY if steer_eval.obey_case(s, condition)[1].verb == verb)
+
+
+def goes(direction, mm, at_s):
+    """Moves the tool once, at_s after the first streamed point."""
+    gone = []
+
+    def act(cell, text, t):
+        if t >= at_s - 1e-6 and not gone:
+            gone.append(True)
+            axis, sign = steer.DIRECTIONS[direction]
+            to = list(cell.tool)
+            to[axis] += sign * mm
+            cell.move_tool(to)
+
+    return act
+
+
+def test_obey_counts_4_s_from_the_first_streamed_point():
+    seed = seed_of("move", "move left")
+    for at_s, met in ((3.8, True), (4.5, False)):
+        cell = SixCell()
+        row = evaluate(cell, Policy(cell, goes("move left", 60, at_s), first_point_s=3.0), "obey", seed, "move")
+        assert (row["success"], row["error"]) == (met, ""), (at_s, row)
+    assert (row["controller"], row["test"], row["condition"], row["seed"], row["verb"]) == (
+        "vla", "obey", "move", seed, "move left")
+    assert [c["text"] for c in row["commands"]] == ["move left"]
+
+
+def test_a_run_sets_the_scene_up_first_and_ends_with_the_controller_stopped():
+    seed = seed_of("block", "move above")
+    state, _ = steer_eval.obey_case(seed, "block")
+    cell = SixCell()
+    policy = Policy(cell)
+    row = evaluate(cell, policy, "obey", seed, "block")
+    assert row["success"] is False and row["error"] == ""
+    verbs = [v for v, _, _ in cell.log]
+    start = verbs.index("start")
+    assert verbs[0] == "stop" and "reset" in verbs[:start] and "teleop_stop" in verbs[:start]
+    assert not {"reset", "set_prop_pose", "teleop_move", "teleop_start"} & set(verbs[start:])
+    assert verbs[-1] == "stop" and policy.began is None
+    assert cell.tool == pytest.approx(list(state.at))
+
+
+def test_one_reading_of_a_commands_end_is_not_enough():
+    seed = seed_of("jaws_or_bin", "open")
+
+    class Blinks(SixCell):
+        blink = 0
+
+        async def is_holding_something(self, **kwargs):
+            status = await super().is_holding_something()
+            if self.blink:  # one reading of open jaws holding nothing
+                self.blink -= 1
+                status.is_holding_something, status.meta["jaw"] = False, 0.0
+            return status
+
+    cell = Blinks()
+    once = []
+
+    def act(c, text, t):
+        if not once:
+            once.append(True)
+            c.blink = 1
+
+    assert evaluate(cell, Policy(cell, act), "obey", seed, "jaws_or_bin")["success"] is False
+
+    def opens(c, text, t):
+        c.closed, c.held = False, None
+
+    cell = SixCell()
+    assert evaluate(cell, Policy(cell, opens), "obey", seed, "jaws_or_bin")["success"] is True
+
+
+# a start with blocks of two colours or more
+RECOVER = next(s for s in range(31000, 31048)
+               if len({steer.colour_of(n) for n in steer.episode_plan("recover", s, HOME).start.blocks}) > 1)
+
+
+def recover_case():
+    plan = steer.episode_plan("recover", RECOVER, HOME)
+    target = plan.spans[2].command.target
+    return plan.start, target, f"pick up the {steer.colour_of(target)} block"
+
+
+def lifts(cell, name):
+    cell.closed, cell.held = True, name
+    x, y, _ = cell.positions[name]
+    cell.move_tool([x * 1000, y * 1000, 200.0])
+
+
+def test_recover_left_on_pick_up_sends_nothing_else_and_succeeds_within_30_s():
+    _, target, pick = recover_case()
+    for at_s, met in ((29.0, True), (30.5, False)):
+        cell = SixCell()
+        policy = Policy(cell, lambda c, text, t, at_s=at_s: lifts(c, target) if t >= at_s else None)
+        row = evaluate(cell, policy, "recover", RECOVER, "none")
+        assert (row["success"], row["error"]) == (met, ""), (at_s, row)
+        assert policy.texts == [(0.0, pick)]
+    assert row["ended"] == "timeout"
+
+
+def test_recover_wants_the_named_colour():
+    start, target, _ = recover_case()
+    other = next(n for n in start.blocks if steer.colour_of(n) != steer.colour_of(target))
+    cell = SixCell()
+    row = evaluate(cell, Policy(cell, lambda c, text, t: lifts(c, other)), "recover", RECOVER, "none")
+    assert row["success"] is False
+
+
+def obeys_recovery(cell, text, t):
+    if text == "open the gripper" and t >= 1.0:
+        cell.closed = False
+    elif text == "move up":
+        cell.move_tool([cell.tool[0], cell.tool[1], min(cell.tool[2] + 1.0, 330.0)])  # never at the top
+    elif text.startswith("pick up") and not cell.closed:
+        lifts(cell, recover_case()[1])
+
+
+def test_recover_commands_each_follow_the_last_once_it_has_finished_or_after_5_s():
+    start, _, pick = recover_case()
+    cell = SixCell()
+    policy = Policy(cell, obeys_recovery)
+    row = evaluate(cell, policy, "recover", RECOVER, "commands")
+    assert row["success"] is True, row
+    assert [text for _, text in policy.texts] == ["open the gripper", "move up", pick]
+    up, picked = policy.texts[1][0], policy.texts[2][0]
+    assert 1.0 <= up <= 1.3 and picked - up == pytest.approx(5.0, abs=0.15)
+    assert [c["text"] for c in row["commands"]] == ["open the gripper", "move up", pick]
+    assert cell.tool[2] >= b.LOW_MM
+    # both conditions start from the plan's start
+    for condition in ("none", "commands"):
+        cell = SixCell()
+        evaluate(cell, Policy(cell), "recover", RECOVER, condition)
+        assert cell.tool == pytest.approx(list(start.at)) and cell.closed and cell.held is None
+
+
+def test_recover_never_asks_for_a_pick_while_the_jaws_are_closed_on_nothing():
+    cell = SixCell()
+    policy = Policy(cell)  # does nothing: the jaws stay closed
+    row = evaluate(cell, policy, "recover", RECOVER, "commands")
+    assert row["success"] is False
+    said = [text for _, text in policy.texts]
+    assert said[:3] == ["open the gripper", "move up", "open the gripper"]
+    assert not any(text.startswith("pick up") for text in said)
+
+
+class Sorter:
+    """Does each put it is told, a step per poll: take the block nearest the tool, carry, release, rise. For
+    the full instruction, the next clause not yet true."""
+
+    def __init__(self, fumble=()):
+        self.fumble = dict(fumble)  # (colour, bin) -> where its block ends up instead: a bin, or "lost"
+        self.steps = []
+
+    def binned(self, cell, colour, name):
+        return any(steer.colour_of(n) == colour and steer.where(p) == name for n, p in cell.positions.items())
+
+    def __call__(self, cell, text, t):
+        if not self.steps:
+            for colour, name in CLAUSE.findall(text):
+                if not self.binned(cell, colour, name) and (colour, name) not in getattr(self, "given_up", set()):
+                    free = [n for n, p in cell.positions.items()
+                            if steer.colour_of(n) == colour and steer.where(p) == "table"]
+                    if free:
+                        self.steps = self.plan(cell, free[0], colour, name)
+                        break
+        if self.steps:
+            self.steps.pop(0)(cell)
+
+    def plan(self, cell, block, colour, name):
+        goes_to = self.fumble.pop((colour, name), name)
+        if goes_to != name:
+            self.given_up = getattr(self, "given_up", set()) | {(colour, name)}
+        x, y = (2000.0, 0.0) if goes_to == "lost" else steer.BINS[goes_to]
+
+        def release(c):
+            c.positions[block] = [x / 1000, y / 1000, 0.03]
+            c.closed, c.held = False, None
+
+        return [lambda c: lifts(c, block), lambda c: c.move_tool([x, y, 200.0]), release,
+                lambda c: c.move_tool([x, y, 210.0])]
+
+
+LONG = 32000
+
+
+def long_run(condition, act, seed=LONG, **kwargs):
+    cell = SixCell()
+    policy = Policy(cell, act)
+    return evaluate(cell, policy, "long", seed, condition, **kwargs), policy, cell
+
+
+def put_text(colour, name):
+    return f"put the {colour} block in the {name} bin"
+
+
+@pytest.mark.parametrize("condition", ["full", "blocks", "blocks_recover"])
+def test_long_places_six_blocks_from_one_layout(condition):
+    blocks, clauses = steer_eval.long_case(LONG)
+    row, policy, cell = long_run(condition, Sorter())
+    assert (row["success"], row["placed"], row["wrong_bin"], row["lost"], row["ended"], row["error"]) == (
+        True, 6, 0, 0, "complete", ""), row
+    said = [text for _, text in policy.texts]
+    assert said == ([steer_eval.long_instruction(clauses)] if condition == "full"
+                    else [put_text(*c) for c in clauses])
+    first = next(i for i, c in enumerate(cell.log) if c[0] == "start")
+    for name, (x, y, _) in blocks.items():
+        placed = [c["position"] for v, _, c in cell.log[:first] if v == "set_prop_pose" and c["prop"] == name]
+        assert placed[-1][:2] == pytest.approx([x / 1000, y / 1000])
+
+
+@pytest.mark.parametrize("fate", ["other bin", "lost"])
+def test_long_moves_on_from_a_wrong_bin_or_a_lost_block_and_never_asks_again(fate):
+    _, clauses = steer_eval.long_case(LONG)
+    colour, name = clauses[0]
+    other = next(n for n in steer.BINS if n != name)
+    row, policy, _ = long_run("blocks", Sorter({(colour, name): "lost" if fate == "lost" else other}))
+    said = [text for _, text in policy.texts]
+    assert len(said) == len(set(said)) and said[:2] == [put_text(*c) for c in clauses[:2]]
+    # the red in the wrong bin fills that bin's place, so it is never named there
+    assert (put_text(colour, other) in said) == (fate == "lost")
+    assert row["ended"] == "complete" and row["success"] is False
+    assert (row["placed"], row["lost"]) == (5, int(fate == "lost"))
+
+
+def test_long_does_not_count_a_block_still_in_the_gripper():
+    places = world(red_block=steer.BINS["grey"], green_block=steer.BINS["yellow"])
+    tool = (*steer.BINS["yellow"], 40.0)
+    assert steer_eval.placed(places, True, tool) == {("red", "grey")}
+    assert steer_eval.placed(places, False, tool) == {("red", "grey"), ("green", "yellow")}
+    two = world(red_block=steer.BINS["grey"], red_block_2=steer.BINS["grey"])
+    assert steer_eval.placed(two, False, tool) == {("red", "grey")}
+
+
+class Misses(Sorter):
+    """Closes on nothing at first, and stays so until told to open."""
+
+    def __call__(self, cell, text, t):
+        if not hasattr(self, "opened"):
+            cell.closed = True
+            if text == "open the gripper":
+                self.opened = t
+                cell.closed = False
+            return
+        if text != "move up":
+            super().__call__(cell, text, t)
+
+
+def test_long_recovers_after_3_s_closed_on_nothing_then_sends_the_put_again():
+    _, clauses = steer_eval.long_case(LONG)
+    row, policy, _ = long_run("blocks_recover", Misses())
+    said = [text for _, text in policy.texts]
+    assert said[:4] == [put_text(*clauses[0]), "open the gripper", "move up", put_text(*clauses[0])]
+    assert policy.texts[1][0] == pytest.approx(3.0, abs=0.25)
+    assert (row["placed"], row["recoveries"]) == (6, 1)
+    for condition in ("full", "blocks"):
+        row, policy, _ = long_run(condition, Misses())
+        assert len(policy.texts) == 1 and (row["placed"], row["recoveries"], row["ended"]) == (0, 0, "timeout")
+        assert row["seconds"] == pytest.approx(180.0, abs=1.5)
+
+
+def test_long_does_not_recover_from_jaws_that_close_for_under_3_s():
+    def act(cell, text, t):
+        cell.closed = t < 2.8 or 3.0 < t < 5.8
+
+    _, policy, _ = long_run("blocks_recover", act)
+    assert len(policy.texts) == 1
+
+
+# -- steer_eval.py: errors, reruns, signals -----------------------------------------------
+
+
+def eval_args(*extra, test="recover"):
+    return steer_eval.parse_args(["addr", "id", "sekrit", "--controller", "vla", "--test", test, *extra])
+
+
+def run_eval(cell, policy, out, *extra, test="recover"):
+    cell.resources["vla"] = policy
+    asyncio.run(steer_eval.run(cell, eval_args(*extra, test=test), out, cell.clock))
+
+
+def test_seeds_and_conditions_default_to_the_tests_own():
+    def todo(test, *extra):
+        return steer_eval.runs(eval_args(*extra, test=test))
+
+    obey = todo("obey")
+    assert len(obey) == 48 * 3 + 20 * 2 and len(set(obey)) == len(obey)
+    assert [c for _, c in obey[:12]] != [obey[0][1]] * 12  # shuffled
+    assert obey == todo("obey")  # the same order every time
+    assert sorted(todo("recover")) == sorted(itertools.product(range(31000, 31048), ("none", "commands")))
+    assert len(todo("long")) == 48 * 3
+    assert sorted(todo("obey", "--condition", "move", "--seeds", "30000-30019")) == [
+        (s, "move") for s in range(30000, 30020)]
+    with pytest.raises(SystemExit):
+        eval_args("--condition", "full")
+    with pytest.raises(SystemExit):
+        eval_args("--seeds", "10000", test="obey")
+
+
+def test_a_failed_call_is_an_error_row_that_is_run_again_and_finished_runs_are_not(tmp_path, capsys):
+    cell = SixCell()
+    policy = Policy(cell)
+    policy.fail = {"start"}
+    run_eval(cell, policy, tmp_path, "--seeds", str(RECOVER), "--condition", "none")
+    out = tmp_path / "steer-vla-recover.jsonl"
+    (row,) = lines(out)
+    assert row["success"] is False and "start failed" in row["error"] and row["ended"] == "error"
+    assert "sekrit" not in out.read_text() + capsys.readouterr().out
+    assert cell.log[-1][0] == "stop"
+    for _ in range(2):
+        cell = SixCell()
+        policy = Policy(cell)
+        run_eval(cell, policy, tmp_path, "--seeds", str(RECOVER), "--condition", "none")
+    assert len(lines(out)) == 2 and lines(out)[1]["error"] == "" and not policy.texts
+
+
+def test_three_errors_in_a_row_stop_the_evaluation(tmp_path):
+    cell = SixCell()
+    policy = Policy(cell)
+    policy.fail = {"start"}
+    with pytest.raises(SystemExit, match="3 runs in a row"):
+        run_eval(cell, policy, tmp_path)
+    assert len(lines(tmp_path / "steer-vla-recover.jsonl")) == 3
+
+
+def test_a_controller_that_stops_with_an_error_fails_the_run(tmp_path):
+    cell = SixCell()
+    policy = Policy(cell, lambda c, text, t: setattr(policy, "state", "error") if t > 1 else None)
+    row = evaluate(cell, policy, "recover", RECOVER, "none")
+    assert (row["success"], row["ended"], row["error"]) == (False, "controller_error", "")
+    cell = SixCell()
+    policy = Policy(cell, first_point_s=1e9)
+    row = evaluate(cell, policy, "recover", RECOVER, "none")
+    assert "no point" in row["error"] and cell.log[-1][0] == "stop"
+    cell = SixCell()
+    policy = Policy(cell)
+    policy.state = "stopped"
+    assert "something else stopped it" in evaluate(cell, policy, "recover", RECOVER, "none")["error"]
+
+
+def test_a_signal_mid_run_stops_the_controller(tmp_path, monkeypatch, signals):  # noqa: F811
+    class Interrupted(Policy):
+        async def do_command(self, command, **kwargs):
+            reply = await super().do_command(command, **kwargs)
+            if command["command"] == "status" and self.t() > 1:
+                await deliver(signal.SIGTERM)
+            return reply
+
+    cell = SixCell()
+    policy = Interrupted(cell)
+    cell.resources["vla"] = policy
+    with pytest.raises(SystemExit, match="SIGTERM"):
+        run_main(steer_eval, cell, tmp_path, monkeypatch, "--controller", "vla", "--test", "recover")
+    assert cell.log[-1][0] == "stop" and policy.began is None and cell.closed_robot
+    assert not (tmp_path / "steer-vla-recover.jsonl").exists() and not signals
+
+
+# -- steer_report.py ----------------------------------------------------------------------
+
+
+def result(test, condition, seed, success, **more):
+    return {"controller": "vla", "test": test, "condition": condition, "seed": seed, "success": success,
+            "error": "", **more}
+
+
+def obedience(misses, poses=48):
+    """obey rows: misses maps a seed to the conditions it got wrong."""
+    return [result("obey", c, s, c not in misses.get(s, ()), verb={"move": "move left", "block": "pick up",
+                   "jaws_or_bin": "open"}[c]) for s in range(30000, 30000 + poses) for c in MAIN]
+
+
+def verdict(rows, test):
+    return next(line for line in steer_report.report(rows).splitlines() if line.startswith(f"Test {test}"))
+
+
+def test_obedience_needs_80_percent_of_runs_and_70_percent_of_poses():
+    # 14 poses miss one: 34/48 all three right (70.8%), 130/144 runs
+    assert "PASS" in verdict(obedience({30000 + i: ["move"] for i in range(14)}), 1)
+    # 15 miss: 33/48 (68.75%)
+    assert "FAIL" in verdict(obedience({30000 + i: ["move"] for i in range(15)}), 1)
+    # poses fine, runs not: 34 poses right, the other 14 miss two or three: 102 + ... under 80%
+    few = {30000 + i: list(MAIN) for i in range(10)}  # 114/144 = 79.2%, 38/48 poses
+    assert "FAIL" in verdict(obedience(few), 1)
+    assert "incomplete" in verdict(obedience({}, poses=20), 1)
+    text = steer_report.report(obedience({30000: ["move"]}) + [
+        result("obey", "still", 30100, True, verb="hold still"),
+        result("obey", "point", 30100, False, verb="put")])
+    assert "| vla | move | move left | 47/48 |" in text
+    assert "| vla | still | hold still | 1/1 |" in text and "| vla | point | put | 0/1 |" in text
+    assert "squeeze 10" in text and "true simulator state" in text
+
+
+def recovery(both, only_commands, only_none, neither=0):
+    pairs = ([(True, True)] * both + [(False, True)] * only_commands + [(True, False)] * only_none
+             + [(False, False)] * neither)
+    return [result("recover", c, 31000 + i, ok) for i, pair in enumerate(pairs)
+            for c, ok in zip(("none", "commands"), pair)]
+
+
+def test_recovery_needs_20_points_and_p_under_005():
+    assert "PASS" in verdict(recovery(10, 12, 0, 26), 3)  # +25 points
+    assert "FAIL" in verdict(recovery(10, 9, 0, 29), 3)  # +18.75 points, p = 0.004
+    assert "FAIL" in verdict(recovery(10, 20, 10, 8), 3)  # +20.8 points, p = 0.099
+    assert "incomplete" in verdict(recovery(1, 12, 0, 1), 3)
+    assert f"p = {report_module.mcnemar(12, 0):.4f}" in verdict(recovery(10, 12, 0, 26), 3)
+
+
+def test_the_sign_flip_test_matches_a_known_example():
+    # five pairs all one up: only all heads or all tails do as well, 2 of 32
+    assert steer_report.sign_flip([1, 1, 1, 1, 1]) == pytest.approx(2 / 32, abs=0.01)
+    assert steer_report.sign_flip([-1, -1, -1, -1, -1]) == steer_report.sign_flip([1, 1, 1, 1, 1])
+    # 3, 1, -1: of the eight sign patterns only the two that give +-1 fall short of 3
+    assert steer_report.sign_flip([3, 1, -1]) == pytest.approx(6 / 8, abs=0.02)
+    assert steer_report.sign_flip([0, 0, 0]) == 1.0
+    assert steer_report.sign_flip([2, 1, 0, 1]) == steer_report.sign_flip([2, 1, 0, 1])  # a fixed seed
+
+
+def long_rows(full, recover, n=48):
+    return [result("long", c, 32000 + i, k == 6, placed=k, wrong_bin=0, lost=0, recoveries=0)
+            for c, values in (("full", full), ("blocks_recover", recover)) for i, k in zip(range(n), values)]
+
+
+def test_the_long_task_needs_one_more_block_and_p_under_005():
+    assert "PASS" in verdict(long_rows([3] * 48, [4] * 48), 4)
+    assert "FAIL" in verdict(long_rows([3] * 48, [4] * 40 + [3] * 8), 4)  # 0.83 of a block
+    assert "FAIL" in verdict(long_rows([0, 6] * 24, [6, 2] * 24), 4)  # +1.0, p far over 0.05
+    assert "incomplete" in verdict(long_rows([3] * 10, [6] * 10, 10), 4)
+
+
+def test_the_report_keeps_each_runs_latest_good_row_and_judges_no_harm(tmp_path, capsys):
+    rows = recovery(48, 0, 0)
+    rows += [result("recover", "none", 31000, False, error="x")]
+    assert "48/48" in steer_report.report(rows)
+    harm = [{"controller": "vla", "condition": "seen", "seed": 12000 + i, "success": i < 32, "error": "",
+             "order": list(b.COLOURS)} for i in range(48)]
+    assert "PASS" in verdict(harm, 2)
+    harm[0]["success"] = False
+    assert "FAIL" in verdict(harm, 2)
+    harm[0]["success"] = True
+    path = write_rows(tmp_path / "eval-vla-seen.jsonl", *harm, {**harm[0], "seed": 10000})
+    steer_report.main([str(path)])
+    assert "32/48" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("after_s", [0.0, 2.0])
+def test_a_controller_that_stops_with_an_error_obeyed_nothing(after_s):
+    seed = seed_of("move", "move left")
+    cell = SixCell()
+
+    move = goes("move left", 60, 0.0)
+
+    def act(c, text, t):
+        move(c, text, t)  # at the first point, so it has been seen by the time of a later error
+        if t >= after_s:
+            policy.state = "error"
+
+    policy = Policy(cell, act, first_point_s=0.0)
+    row = evaluate(cell, policy, "obey", seed, "move")
+    assert (row["success"], row["ended"], row["error"]) == (False, "controller_error", ""), row
+
+
+def test_runs_on_other_seeds_do_not_count():
+    rows = recovery(48, 0, 0) + [result("recover", c, 9, False) for c in ("none", "commands")]
+    assert "48/48" in steer_report.report(rows) and "48/49" not in steer_report.report(rows)
