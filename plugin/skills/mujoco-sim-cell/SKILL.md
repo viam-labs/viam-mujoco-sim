@@ -1,6 +1,6 @@
 ---
 name: mujoco-sim-cell
-description: Build a working simulated robot cell on Viam with the viam-labs:mujoco-sim MuJoCo module from a plain-language description ("a UR5e picks blocks into a bin behind a wall"). Creates the machine, writes its config, runs viam-server locally, runs and checks a pick-and-place task, and iterates until it works. Use when the user wants to simulate, prototype or try out a robot arm, gripper, conveyor, gantry or mobile base cell with Viam, or wants a sim twin of an existing Viam machine to test its code.
+description: Build a working simulated robot cell on Viam with the viam-labs:mujoco-sim MuJoCo module from a plain-language description ("a UR5e picks blocks into a bin behind a wall"). Creates the machine, writes its config, runs viam-server locally or in Viam's hosted MuJoCo (CPU) simulation, runs and checks a pick-and-place task, and iterates until it works. Use when the user wants to simulate, prototype or try out a robot arm, gripper, conveyor, gantry or mobile base cell with Viam, or wants a sim twin of an existing Viam machine to test its code.
 ---
 
 # Build a mujoco-sim cell from a prompt
@@ -19,7 +19,7 @@ Every template and doc you read comes from the same tag:
 
 `cell.py` below means `uv run <this skill's directory>/scripts/cell.py`. Run `--help` for its usage. `check` and `pick` assume the world is named `sim-world`; pass `--world <name>` otherwise.
 
-Prerequisites: `viam-server`, the `viam` CLI (logged in with `viam login`), `uv`, `git` (to clone asset repos), and the Viam MCP server (tools `create_machine`, `read_machine_metadata`, `read_machine_config`, `set_machine_config`, `read_machine_api`, `read_machine_logs`, `run_docommand`, `list_organizations`, `list_organization_locations`).
+Prerequisites: the `viam` CLI (logged in with `viam login`), `uv`, `git` (to clone asset repos), and the Viam MCP server (tools `create_machine`, `read_machine_metadata`, `read_machine_config`, `set_machine_config`, `read_machine_api`, `read_machine_logs`, `run_docommand`, `list_organizations`, `list_organization_locations`). To run the cell on this computer you also need `viam-server`. To run it in Viam's cloud instead you need the MCP tools `start_simulation`, `read_simulation` and `stop_simulation`, and no `viam-server` here.
 
 Keep a run report as you go and give it to the user at the end:
 
@@ -99,14 +99,16 @@ For any other gripper or a mesh object, measure it: `cell.py measure --gripper <
 1. Confirm with the user before you create anything. If they didn't name an org and location, list them with `list_organizations` and `list_organization_locations` and ask.
 2. Create the machine with `create_machine` and note its `machine_id`.
 3. Run `cell.py creds --machine-id <id> --dir <scratch>/<machine>`. It creates the machine's API key with the `viam` CLI, finds its main part, and writes `viam.json` for viam-server and `cell.json` for everything else. Both hold secrets: keep them in the scratchpad and never print them. It prints the key's name and id; tell the user both, so they can revoke it later. Don't create keys yourself: the CLI's default key name is the user's login.
-4. Start viam-server in the background, with output going to `<scratch>/<machine>/viam-server.log`:
-   `viam-server -config <scratch>/<machine>/viam.json`
+4. Start the machine's viam-server, on this computer or in Viam's cloud. Run it here unless the user asked for the cloud or `viam-server` isn't installed; say which you chose and add it to `guesses`.
+   - **Here:** start viam-server in the background, with output going to `<scratch>/<machine>/viam-server.log`:
+     `viam-server -config <scratch>/<machine>/viam.json`
+   - **In the cloud:** a hosted simulation is billed per minute while it runs, so confirm with the user first. Then call `start_simulation` with the `machine_id` and `hardware: "cpu"`, in a response by itself. `created: true` in the result means this call started it. It doesn't wait for the part to come online: `cell.py wait` in step 4 does. An error means nothing was started and nothing is billed: tell the user what it said. If it says MuJoCo simulation isn't available, or the organization is at its limit, offer to run the cell here instead. Don't start viam-server here as well: two viam-servers for one part fight over it. `viam.json` isn't used; keep `cell.json`.
 
 **Developer override:** only when the user asks to test unreleased module changes, use `{"type": "local", "name": "mujoco-sim", "executable_path": "<their checkout>/run.sh"}` in place of the registry entry. Read templates from their checkout too.
 
 ## 4. Bring up
 
-Get the revision from `read_machine_config` (`parts[0].revision`), then write the whole config with `set_machine_config`. Then run `cell.py wait --cell <cell.json>`: it returns when the machine is running and every resource, module and package is ready, and on timeout lists what isn't with its error. Don't grep the log for readiness. It usually takes under a minute. **After every config write, run the world's `reset`** (`run_docommand` on the world with `{"command": "reset"}`). Rebuilding the scene keeps each prop's live pose, so a prop whose `position` you changed stays where it was until `reset`. The first start downloads the module, so allow up to 5 minutes (`wait`'s default timeout). If something isn't ready, its error says why: fix the config and write it again.
+Get the revision from `read_machine_config` (`parts[0].revision`), then write the whole config with `set_machine_config`. Then run `cell.py wait --cell <cell.json>`: it returns when the machine is running and every resource, module and package is ready, and on timeout lists what isn't with its error. Don't grep the log for readiness. It usually takes under a minute here; in the cloud the first `wait` also covers the simulation starting, so pass a longer timeout and check `read_simulation` if it runs out. **After every config write, run the world's `reset`** (`run_docommand` on the world with `{"command": "reset"}`). Rebuilding the scene keeps each prop's live pose, so a prop whose `position` you changed stays where it was until `reset`. The first start downloads the module, so allow up to 5 minutes (`wait`'s default timeout). If something isn't ready, its error says why: fix the config and write it again.
 
 ## 5. Look
 
@@ -127,7 +129,7 @@ The task works when every goal prop reports `at_goal: true` (within 2 cm and at 
 
 ## 7. Iterate
 
-Take a `GetImages` look on every attempt. On a failure, read the log (`read_machine_logs`), find the cause, change one thing, run `reset` on the world (`run_docommand` `{"command": "reset"}`), and run again. Typical causes:
+Take a `GetImages` look on every attempt. On a failure, read the log (`read_machine_logs`, which works for a cloud run too), find the cause, change one thing, run `reset` on the world (`run_docommand` `{"command": "reset"}`), and run again. Typical causes:
 - planning fails → a goal out of reach, or an obstacle in the way. Fix it with the grasp or release height, `--hover` or the goal, **not by changing the task's objects**. If an object's size must change, say so as a scope change in the report;
 - your own script sweeps through a prop → props aren't obstacles unless you pass them in a `WorldState`. Approach in short vertical hops: the default planner refuses a `LinearConstraint` (`linear with cbirrt not allowed`);
 - grab fails → the wrong height, or the object is too big for the gripper;
@@ -144,11 +146,11 @@ Give the user:
 - the before and after images (the files `GetImages` saved);
 - the run report.
 
-Then stop viam-server unless they want it running, and ask whether to keep or delete the machine.
+Then stop viam-server unless they want it running, and ask whether to keep or delete the machine. For a cloud run, ask before you call `stop_simulation`: it keeps billing until it is stopped or has sat an hour with nothing moving.
 
 ## Guardrails
 
 - Confirm before you create a machine. Write config only to the machine you created, never into fragments.
-- Always stop any viam-server you started.
+- Always stop any viam-server you started. Never leave a hosted simulation you started running without telling the user it is still billing, and never call `start_simulation` without their go-ahead.
 - For a grip sent through MCP, use `disable_sessions`, and only for grips. It doesn't apply to grips from `cell.py` or your own scripts.
 - Never print or commit `viam.json`, `cell.json` or keys.
