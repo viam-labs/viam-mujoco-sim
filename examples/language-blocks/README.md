@@ -12,6 +12,7 @@ writing its own subtasks.
 | `expert.py` | Records demonstrations, measures the expert's ceiling, probes a policy's subtasks |
 | `package_labels.py` | Makes the labels package from `episodes.jsonl` |
 | `eval.py`, `report.py` | Run a `vla:controller` under one condition; tabulate results |
+| `steerable-blocks.json`, `commands.json`, `steer*.py` | A second scene and demos for following short commands ([Steering demos](#steering-demos)) |
 
 ## Tasks, seeds and conditions
 
@@ -178,6 +179,49 @@ EOF
 
 Submit a job with `--labels` on a new dataset first. It stops at a sequence that has no labels, such as a failed
 episode; a job without `--labels` would train on it without a word.
+
+## Steering demos
+
+`steerable-blocks.json` is the cell above with six blocks (two each of red, green and blue), the grey bin and a
+yellow one, and a longer table. The cameras are where they were. The two blocks of a colour always go to different
+bins.
+
+`commands.json` is the list of commands a planner can send: `pick up`, `put ... in the <bin> bin`, `move above`,
+`move over`, `open` and `close the gripper`, six directions and `hold still`, with how each ends, what the pointed
+forms (`at [x, y]`) mean and what not to send. Give a planner that file.
+
+| File | What it is |
+|---|---|
+| `steer.py` | Layouts, start states, the commands and when each is done, the expert's demo plans |
+| `steer_expert.py` | Records the demos |
+| `steer_labels.py` | Makes one labels package from these demos and the ones above |
+
+| Kind | Seeds | Rehearsal seeds | What the demo shows |
+|---|---|---|---|
+| sort | 20000-20119 | 24000-24004 | one sentence, one to three blocks into bins |
+| branch | 21000-21159 | 24010-24015 | three to six commands; pairs share a start and differ at once |
+| switch | 22000-22059 | 24020-24024 | a command cut short by another |
+| recover | 23000-23059 | 24030-24033 | jaws closed on nothing: open, up, pick up again |
+
+Each episode starts from a state the script puts the scene in: it places the blocks, grasps a held one, moves the
+arm to the start, and checks all of it before capture starts. After each command it judges from the simulator's
+true state whether the command is done (or, for one cut short, that its block was not lifted or binned); an episode
+with any that isn't is written with `"success": false` and left out of the package. Only sort episodes have a full
+task; the others are tagged `cmd:follow the current command` and train on the current command alone.
+
+On a machine from `steerable-blocks.json`, run on the machine that runs `viam-server`, as `expert.py`:
+
+```sh
+uv run python examples/language-blocks/steer_expert.py --seeds 24000-24004   # rehearse, and look at the frames
+uv run python examples/language-blocks/steer_expert.py --seeds 20000-20119   # then 21000-21159, 22000-22059, 23000-23059
+uv run python examples/language-blocks/steer_labels.py examples/language-blocks/episodes.jsonl \
+  examples/language-blocks/steer-episodes.jsonl examples/language-blocks/steer-labels
+```
+
+`--dry-run` moves and judges without recording, into `steer-dry.jsonl`. A rerun skips the seeds that succeeded. The
+training dataset is made as under [Dataset](#dataset), from `steer-labels/episodes.txt`, which lists the episodes
+of both sets. Its `command_tasks.json` names the placeholder task, which `lerobot-training` needs
+`--label_command_fraction` above 0 to use.
 
 ## Training
 

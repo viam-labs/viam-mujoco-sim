@@ -1,5 +1,6 @@
 """examples/language-blocks/steer.py: the two-bin, six-block scene."""
 
+import asyncio
 import hashlib
 import importlib.util
 import itertools
@@ -7,12 +8,15 @@ import json
 import math
 import random
 import re
+import signal
 import sys
 import time
 
 import numpy as np
+import pyarrow.parquet as pq
 import pytest
 from conftest import example_path
+from test_language_blocks import Cell, deliver, episode_row, lines, run_main, signals, train_labels, write_rows  # noqa: F401
 from test_parcel_sort import MODELS, component
 
 from mujoco_module.models import obstacle as obstacle_module
@@ -22,10 +26,10 @@ CELL_MODELS = {**MODELS, "viam-labs:mujoco-sim:camera": MujocoCamera}
 HERE = example_path("steerable-blocks.json").parent
 
 
-def load():
+def load(name="steer"):
     sys.path.insert(0, str(HERE))  # steer.py imports blocks, as a script run from its folder does
     try:
-        spec = importlib.util.spec_from_file_location("steer", HERE / "steer.py")
+        spec = importlib.util.spec_from_file_location(name, HERE / f"{name}.py")
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
@@ -36,6 +40,7 @@ def load():
 
 steer = load()
 b = steer.b
+steer_expert, steer_labels, wordings = load("steer_expert"), load("steer_labels"), load("wordings")
 
 
 def config(name="steerable-blocks.json"):
@@ -694,3 +699,333 @@ def test_one_state_and_one_instruction_call_for_one_motion(plans, replays):
                 assert math.dist(one[:2], two[:2]) <= 150 and abs(one[2] - two[2]) <= 50, (text, at, one, two)
                 assert not (stands and n == 20 and math.hypot(*two[:2]) > 20), ("stands or goes", text, at, two)
     assert compared > 10_000
+
+
+# -- steer_expert.py, against the fake cell ---------------------------------------------
+
+
+class SixCell(Cell):
+    """test_language_blocks' Cell with the steerable scene's six props."""
+
+    def __init__(self):
+        super().__init__()
+        self.positions = {n: [0.71, i / 10, 0.03] for i, n in enumerate(steer.NAMES)}
+        self.grips = []  # ("grab" or "open", tool) as each happens
+        self.slips = 0  # this many grabs at a block close on nothing
+        self.stuck = set()  # props set_prop_pose doesn't move
+
+    async def do_command(self, command, **kwargs):
+        verb = command.get("command")
+        if verb == "set_prop_pose":
+            if command["prop"] not in self.stuck:
+                x, y, z = command["position"]
+                self.positions[command["prop"]] = [x, y, min(z, 0.036)]  # it falls
+            self.log.append(("set_prop_pose", self.clock.time(), command))
+            return {}
+        if verb == "get_prop_pose":
+            return {"pose": {"position": list(self.positions[command["prop"]])}}
+        if verb == "reset":
+            self.log.append(("reset", self.clock.time(), command))
+        return await super().do_command(command, **kwargs)
+
+    async def grab(self, **kwargs):
+        self.grips.append(("grab", tuple(self.tool)))
+        self.log.append(("grab", self.clock.time(), {}))
+        near = any(math.dist([v * 1000 for v in p], self.tool) < 10 for p in self.positions.values())
+        if near and self.slips:
+            self.slips -= 1
+            self.closed = True
+            return True
+        return await super().grab()
+
+    async def open(self, **kwargs):
+        self.grips.append(("open", tuple(self.tool)))
+        self.log.append(("open", self.clock.time(), {}))
+        await super().open()
+
+
+def expert_args(*extra):
+    return steer_expert.parse_args(["addr", "id", "sekrit", *extra])
+
+
+def run_expert(cell, out, *extra):
+    asyncio.run(steer_expert.run(cell, expert_args(*extra), out, cell.clock))
+
+
+def moves(entries):
+    return [[json.loads(c["teleop_move"])["pose"].get(k, 0.0) for k in "xyz"]
+            for verb, _, c in entries if verb == "teleop_move"]
+
+
+def state_of(at, grip, held, blocks, yaw=10.0):
+    return steer.State(at, yaw, grip, held, blocks)
+
+
+BLOCKS = {"red-block": (400.0, -200.0, 20.0), "green-block": (600.0, 50.0, -30.0),
+          "blue-block": (*steer._slot(steer.State((0, 0, 0), 0, b.OPEN, None, {}), "yellow"), 5.0)}
+STARTS = {
+    "blocks in bins": state_of((450.0, -100.0, 250.0), b.OPEN, None, BLOCKS),
+    "held": state_of((*steer.BINS["grey"], 200.0), b.CLOSED, "red-block", BLOCKS),
+    "held at table height": state_of((400.0, -200.0, b.GRASP_Z_MM), b.CLOSED, "red-block", BLOCKS, yaw=20.0),
+    "closed empty": state_of((500.0, -100.0, b.GRASP_Z_MM), b.CLOSED, None, BLOCKS),
+    "low": state_of((600.0, 50.0, b.LOW_MM), b.OPEN, None, BLOCKS),
+    "home": state_of(HOME, b.OPEN, None, BLOCKS, yaw=b.HOME_YAW_DEG),
+}
+
+
+@pytest.mark.parametrize("name", STARTS)
+def test_set_up_puts_the_scene_in_the_start_state(name):
+    state, cell = STARTS[name], SixCell()
+    asyncio.run(steer_expert.set_up(cell, state, cell.clock))
+    assert cell.tool == pytest.approx(list(state.at))
+    assert cell.held == state.held and cell.closed == (state.grip == b.CLOSED)
+    for prop in steer.NAMES:
+        got = [v * 1000 for v in cell.positions[prop]]
+        if prop not in state.blocks:
+            assert got == pytest.approx(list(steer.PARKED[prop])), prop
+        elif prop != state.held:
+            assert got[:2] == pytest.approx(list(state.blocks[prop][:2])), prop
+    # a block that goes in a bin is let fall in: set down at table height it would be inside the bin's floor
+    placed = {c["prop"]: c["position"][2] * 1000 for v, _, c in cell.log if v == "set_prop_pose"}
+    assert placed["blue-block"] >= b.PLACE_Z_MM + 40 > placed["green-block"]
+    assert [v for v, _, _ in cell.log][-1] == "teleop_stop"
+    # the arm comes down over the start point, and over a block it grasps, and nowhere else
+    under = [state.at[:2]] + ([state.blocks[state.held][:2]] if state.held else [])
+    path = moves(cell.log)
+    for p, q in itertools.pairwise(path):
+        if q[2] < b.APPROACH_MM[1] - 1e-6 and q[2] < p[2] - 1e-6:
+            vertical = math.dist(p[:2], q[:2]) < 1e-6
+            assert vertical and any(math.dist(q[:2], u) < 1e-6 for u in under), (p, q)
+        if math.dist(p[:2], q[:2]) > 1e-6:
+            assert min(p[2], q[2]) >= b.APPROACH_MM[1] - 1e-6, (p, q)
+
+
+def test_set_up_closes_empty_jaws_clear_of_every_block():
+    cell = SixCell()
+    asyncio.run(steer_expert.set_up(cell, STARTS["closed empty"], cell.clock))
+    ((_, tool),) = [g for g in cell.grips if g[0] == "grab"]
+    assert tool[2] >= b.APPROACH_MM[1]
+
+
+def test_a_failed_grasp_is_retried_once_then_fails():
+    cell = SixCell()
+    cell.slips = 1
+    asyncio.run(steer_expert.set_up(cell, STARTS["held"], cell.clock))
+    assert cell.held == "red-block" and [g[0] for g in cell.grips].count("grab") == 2
+    cell = SixCell()
+    cell.slips = 2
+    with pytest.raises(RuntimeError, match="red-block was not grasped"):
+        asyncio.run(steer_expert.set_up(cell, STARTS["held"], cell.clock))
+    assert [g[0] for g in cell.grips].count("grab") == 2 and cell.log[-1][0] == "teleop_stop"
+
+
+@pytest.mark.parametrize("prop", ["green-block", "green-block-2"])
+def test_set_up_refuses_a_scene_that_is_not_as_asked(prop):
+    cell = SixCell()
+    cell.stuck = {prop}  # one that is used, one that should be out of the way
+    with pytest.raises(RuntimeError, match=prop):
+        asyncio.run(steer_expert.set_up(cell, STARTS["low"], cell.clock))
+    assert cell.log[-1][0] == "teleop_stop"
+
+
+@pytest.mark.parametrize("seed", [20000, 20001, 21000, 21001, 22000, 22001, 22002, 23000])
+def test_a_demo_is_set_up_before_capture_and_tagged_and_labelled(tmp_path, seed):
+    cell = SixCell()
+    run_expert(cell, tmp_path, "--seeds", str(seed))
+    (row,) = lines(tmp_path / "steer-episodes.jsonl")
+    plan = steer.episode_plan(steer.kind_of(seed), seed, HOME)
+    task = plan.task or steer.COMMAND_TASK
+    assert (row["success"], row["error"], row["kind"], row["seed"], row["plan_seed"], row["task"]) == (
+        True, "", steer.kind_of(seed), seed, seed, task)
+    ((_, began, command),) = [c for c in cell.log if c[0] == "start_capture"]
+    assert command["tags"] == [f"cmd:{task}", f"seed:{seed}", row["episode"]]
+    assert command["frequency_hz"] == 10 and row["episode"].startswith("episode:")
+    first = next(i for i, c in enumerate(cell.log) if c[0] == "start_capture")
+    last = [i for i, c in enumerate(cell.log) if c[0] == "stop_capture"][-1]
+    assert not any(c[0] in ("reset", "set_prop_pose") for c in cell.log[first:])
+    assert moves(cell.log[first:last])[0] == pytest.approx(list(plan.start.at))
+    # the spans follow the plan's, with no gap, from the start of capture to after it has stopped
+    spans = row["spans"]
+    assert [(s["kind"], s["text"]) for s in spans] == [("subtask", s.text) for s in plan.spans]
+    stop = cell.log[last][1]
+    assert spans[0]["start"] == began and spans[-1]["end"] == stop == row["sequence_window"][1]
+    assert all(a["end"] == z["start"] for a, z in itertools.pairwise(spans))
+    text = (tmp_path / "steer-episodes.jsonl").read_text()
+    assert "sekrit" not in text and "addr" not in text
+
+
+def test_done_is_judged_before_the_ticks_jaw_command(tmp_path):
+    """A command whose end is undone by the jaws the next one moves at once."""
+
+    def turns(seed):
+        plan = steer.episode_plan("branch", seed, HOME)
+        return any(a.command.verb in ("pick up", "close") and z.command.verb == "open"
+                   for a, z in itertools.pairwise(plan.spans))
+
+    seed = next(s for s in SEEDS["branch"] if turns(s))
+    run_expert(SixCell(), tmp_path, "--seeds", str(seed))
+    assert lines(tmp_path / "steer-episodes.jsonl")[0]["success"] is True
+
+
+def test_a_command_that_is_not_done_fails_the_episode_and_names_it(tmp_path):
+    seed = next(s for s in SEEDS["sort"] if steer.episode_plan("sort", s, HOME).start.held is None)
+    cell = SixCell()
+    cell.slips = 99  # the jaws close on nothing
+    run_expert(cell, tmp_path, "--seeds", str(seed))
+    (row,) = lines(tmp_path / "steer-episodes.jsonl")
+    assert row["success"] is False and steer.episode_plan("sort", seed, HOME).commands[0] in row["error"]
+    with pytest.raises(SystemExit, match="no successful"):
+        steer_labels.package(write_rows(tmp_path / "old.jsonl", episode_row(0, "a")),
+                             tmp_path / "steer-episodes.jsonl", tmp_path / "labels")
+
+
+def test_an_interrupted_command_must_not_have_lifted_or_binned_its_target():
+    state = state_of((500.0, -100.0, 200.0), b.OPEN, None, BLOCKS)
+    command = steer.Command("pick up the red block", "goal", "pick up", "red-block")
+    span = steer.Span("subtask", command.text, 0.0, 1.0, command, state, True)
+
+    def judged(span, **moved):
+        places = positions(BLOCKS, None, state.at) | {"red-block": [v / 1000 for v in moved["red"]]}
+        return steer_expert.judge(span, places, False, 100.0, state.at)
+
+    assert judged(span, red=(400, -200, 30))
+    assert not judged(span, red=(400, -200, b.LIFTED_MM + 5))
+    assert not judged(span, red=(*steer.BINS["grey"], 30))
+    carried = state_of((500.0, -100.0, 200.0), b.CLOSED, "red-block", BLOCKS)
+    over = steer.Command("move over the grey bin", "goal", "move over", "grey")
+    cut = steer.Span("subtask", over.text, 0.0, 1.0, over, carried, True)
+    assert judged(cut, red=(500, -100, 200))  # still on its way: lifted, as it was
+    assert not judged(cut, red=(*steer.BINS["grey"], 30))
+
+
+def test_a_rerun_skips_the_seeds_that_succeeded(tmp_path, capsys):
+    cell = SixCell()
+    cell.slips = 99
+    run_expert(cell, tmp_path, "--seeds", "20000")
+    cell.slips = 0
+    run_expert(cell, tmp_path, "--seeds", "20000-20001")
+    run_expert(cell, tmp_path, "--seeds", "20000-20001")
+    rows = lines(tmp_path / "steer-episodes.jsonl")
+    assert [(r["seed"], r["success"]) for r in rows] == [(20000, False), (20000, True), (20001, True)]
+    assert "seed 20000: already recorded" in capsys.readouterr().out
+
+
+def test_a_dry_run_captures_nothing_and_keeps_to_its_own_file(tmp_path):
+    cell = SixCell()
+    run_expert(cell, tmp_path, "--seeds", "21000", "--dry-run")
+    (row,) = lines(tmp_path / "steer-dry.jsonl")
+    assert row["success"] is True and row["episode"] is None and row["sequence_window"] is None
+    assert not (tmp_path / "steer-episodes.jsonl").exists()
+    assert not any(c[0] == "start_capture" for c in cell.log)
+
+
+@pytest.mark.parametrize("seeds", ["0", "20119-20120"])
+def test_only_demo_seeds_are_recorded(seeds):
+    with pytest.raises(SystemExit):
+        expert_args("--seeds", seeds)
+
+
+class Killed(SixCell):
+    async def do_command(self, command, **kwargs):
+        if "teleop_move" in command and any(c[0] == "start_capture" for c in self.log):
+            await deliver(signal.SIGTERM)
+        return await super().do_command(command, **kwargs)
+
+
+def test_a_kill_mid_episode_stops_capture_and_teleop(tmp_path, monkeypatch, signals):  # noqa: F811
+    cell = Killed()
+    with pytest.raises(SystemExit, match="stopped by SIGTERM"):
+        run_main(steer_expert, cell, tmp_path, monkeypatch, "--seeds", "21000-21001")
+    assert [c[0] for c in cell.log][-2:] == ["stop_capture", "teleop_stop"]
+    assert [c[0] for c in cell.log].count("start_capture") == 1
+    assert not (tmp_path / "steer-episodes.jsonl").exists() and cell.closed_robot and not signals
+
+
+def test_three_failed_seeds_in_a_row_stop_the_recording(tmp_path):
+    cell = SixCell()
+
+    def fail(point):
+        raise RuntimeError("lost the machine at addr")
+
+    cell.move_tool = fail
+    with pytest.raises(SystemExit) as stopped:
+        run_expert(cell, tmp_path, "--seeds", "20000-20009")
+    assert "3 seeds in a row" in str(stopped.value) and "addr" not in str(stopped.value)
+    assert not (tmp_path / "steer-episodes.jsonl").exists()
+
+
+# -- steer_labels.py ------------------------------------------------------------------
+
+
+def steer_row(seed, tag, task, kind="sort", success=True, start=1_700_001_000.0):
+    spans = [{"kind": "subtask", "text": "move up", "start": start, "end": start + 2.0}]
+    return {"episode": f"episode:{tag}", "seed": seed, "plan_seed": seed, "kind": kind, "task": task,
+            "success": success, "error": "", "sequence_window": [start, start + 2.0], "spans": spans}
+
+
+SENTENCE = ("put the red block in the grey bin, then put the red block in the yellow bin, "
+            "then put the blue block in the grey bin")
+
+
+@pytest.mark.parametrize("task", [SENTENCE, "put the green block in the yellow bin"])
+def test_a_sort_sentence_has_ten_other_wordings(task):
+    said = steer_labels.sort_wordings(task)
+    assert len(wordings.TRAIN) == len(steer_labels.SORT_TRAIN) == len(set(said)) == 10 and task not in said
+    for text in said:
+        assert re.findall(r"\b(red|green|blue)\b", text) == re.findall(r"\b(red|green|blue)\b", task), text
+        assert re.findall(r"\b(grey|yellow)\b", text) == re.findall(r"\b(grey|yellow)\b", task), text
+        assert "{" not in text
+
+
+def test_the_package_holds_both_sets(tmp_path):
+    old = write_rows(tmp_path / "old.jsonl", episode_row(0, "a"), episode_row(1, "b", success=False))
+    new = write_rows(tmp_path / "new.jsonl", steer_row(20000, "c", SENTENCE),
+                     steer_row(21000, "d", steer.COMMAND_TASK, kind="branch"),
+                     steer_row(20001, "e", SENTENCE, success=False))
+    out = tmp_path / "labels"
+    steer_labels.package(old, new, out)
+    assert (out / "episodes.txt").read_text().split() == ["episode:a", "episode:c", "episode:d"]
+    spans = pq.read_table(out / "sequence_annotations.parquet")
+    assert spans["episode"].to_pylist() == ["episode:a"] * 3 + ["episode:c", "episode:d"]
+    assert spans["camera"].null_count == spans.num_rows and set(spans["source"].to_pylist()) == {"script"}
+    words = pq.read_table(out / "task_paraphrases.parquet")
+    pairs = list(zip(words["task"].to_pylist(), words["text"].to_pylist()))
+    old_pairs = {(b.task_text(o), t) for o in b.TRAIN_ORDERS for t in wordings.train_wordings(o)}
+    assert set(pairs) == old_pairs | {(SENTENCE, t) for t in steer_labels.sort_wordings(SENTENCE)}
+    assert len(pairs) == len(set(pairs))
+    assert json.loads((out / "command_tasks.json").read_text()) == [steer.COMMAND_TASK]
+
+
+@pytest.mark.parametrize("rows, message", [
+    ([steer_row(20000, "a", SENTENCE)], "episode:a"),  # the old set's tag
+    ([steer_row(20000, "c", SENTENCE), steer_row(20001, "c", SENTENCE)], "episode:c"),
+    ([steer_row(20000, "c", SENTENCE) | {"episode": None}], "seed 20000"),  # a dry run's row
+    ([steer_row(20000, "c", "put the red block somewhere")], "episode:c"),
+    ([steer_row(20000, "c", SENTENCE, success=False)], "no successful"),
+])
+def test_the_package_refuses_bad_episodes(tmp_path, rows, message):
+    old = write_rows(tmp_path / "old.jsonl", episode_row(0, "a"))
+    with pytest.raises(SystemExit, match=message):
+        steer_labels.package(old, write_rows(tmp_path / "new.jsonl", *rows), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_training_script_reads_the_demos_labels(tmp_path):
+    labels = train_labels()
+    run_expert(SixCell(), tmp_path, "--seeds", "20001")
+    run_expert(SixCell(), tmp_path, "--seeds", "22001")
+    rows = lines(tmp_path / "steer-episodes.jsonl")
+    steer_labels.package(write_rows(tmp_path / "old.jsonl", episode_row(0, "a")),
+                         tmp_path / "steer-episodes.jsonl", tmp_path / "labels")
+    spans, paraphrases = labels.load_package(tmp_path / "labels")
+    command_tasks = labels.load_command_tasks(tmp_path / "labels")
+    frames = []
+    for row in rows:
+        start, stop = row["sequence_window"]
+        ticks = [start + 0.05 + i / 10 for i in range(int((stop - start) * 10))]  # capture lags
+        frames.append((f"s{row['seed']}", [row["episode"]], ticks))
+    joined = labels.join(spans, frames)
+    assert [len(joined[i]) for i in range(2)] == [len(r["spans"]) for r in rows]
+    tasks = [r["task"] for r in rows]
+    words = labels.wordings(paraphrases, tasks, command_tasks)
+    assert len(words[tasks[0]]) == 11 and words[steer.COMMAND_TASK] == [steer.COMMAND_TASK]
