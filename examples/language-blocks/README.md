@@ -241,7 +241,8 @@ starts the controller, watches and stops it. Times count from the controller's f
 | no harm | 12000-12047 | `eval.py --condition seen --blocks 3`, on `language-blocks.json` | as `eval.py` | 32 of 48 |
 
 What `obey` asks for, per seed, is fixed: only commands that are safe in that pose, not already done, not one
-`commands.json` says not to send and not about a target within 60 mm sideways. The pose is
+`commands.json` says not to send, not about a target within 60 mm sideways, and no `put` of a held block into the
+bin the tool is already over. It is the same in every process. The pose is
 `steer.start_state(seed)` if it takes a command of each type, else `start_state(seed + k * 100000)` (30008, 30009
 and 30036). That gives 21 poses with open, empty jaws, 15 holding a block and 12 closed on nothing. Within a type
 the verbs are asked as equally often as the poses allow: `pick up`, `put`, `move above` 16 each; `move over` 24,
@@ -269,8 +270,8 @@ of the current colour is lost meanwhile.
 
 `blocks_recover` recovers after 3 s closed on nothing and then sends the same `put` again. If the gripper holds a
 block by then, it sends the `put` for that block's colour instead: the current place if the colour matches, else
-another open place of that colour, else the given-up one, into the bin that doesn't hold the colour (there is no
-other safe way to empty the gripper).
+another open place of that colour, else the given-up one, into the bin that doesn't hold the colour. That last
+case asks once more for a place that was given up, as there is no other safe way to empty the gripper.
 
 ```sh
 e=examples/language-blocks

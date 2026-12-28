@@ -6,9 +6,11 @@ import importlib.util
 import itertools
 import json
 import math
+import os
 import random
 import re
 import signal
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -1205,10 +1207,15 @@ def bin_named(command):
     return next(n for n in steer.BINS if f"{n} bin" in command.text)
 
 
+def over_its_bin(state, command):
+    """A put of the held block with the tool already over the bin: it needs no move at all."""
+    return command.verb == "put" and state.held is not None and steer.bin_of(state.at) == bin_named(command)
+
+
 def offers(state):
     """What obey may ask for in a state: allowed, not on do_not_send, and nothing too near to move towards."""
     return [c for c in steer.allowed(state)
-            if not (c.verb == "close" and state.at[2] < b.LOW_MM)
+            if not (c.verb == "close" and state.at[2] < b.LOW_MM) and not over_its_bin(state, c)
             and all(d >= 60 for d in target_distances(state, c))]
 
 
@@ -1299,6 +1306,48 @@ def test_obey_prefers_directions_with_room_and_blocks_that_stand_clear():
         if condition in ("block", "point") and not clear(state, command):
             others = [c for c in types(state)[1] if c.verb == command.verb and " at [" not in command.text]
             assert not any(clear(state, c) for c in others), (seed, command.text)
+
+
+def test_obey_never_asks_to_put_a_held_block_into_the_bin_it_is_over():
+    cases = obey_cases()
+    over = [(s, cases[s, "block"][1].text) for s in OBEY if over_its_bin(*cases[s, "block"])]
+    assert not over
+
+
+# every case the evaluation draws, and what of steer.py they rest on, one line each
+DRAW_ALL = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import steer, steer_eval as E
+home = (-134.0, 492.0, 332.0)
+for condition, seeds in E.TESTS["obey"].items():
+    for s in seeds:
+        print("obey", condition, s, E.obey_case(s, condition))
+for s in [*E.OBEY_SEEDS, *E.EXTRA_SEEDS]:
+    print("start_state", s, steer.start_state(s))
+for s in E.RECOVER_SEEDS:
+    plan = steer.episode_plan("recover", s, home)
+    print("recover plan", s, plan.start, plan.commands, plan.track.knots)
+    for condition in E.TESTS["recover"]:
+        trial = E.Recover(s, condition)
+        print("recover", condition, s, trial.start, trial.pick)
+for s in E.LONG_SEEDS:
+    print("long", s, E.long_case(s), E.Long(s, "full", home).start)
+for test in E.TESTS:
+    args = E.parse_args(["a", "b", "c", "--controller", "vla", "--test", test])
+    print("order", test, E.runs(args))
+"""
+
+
+def test_every_run_is_drawn_the_same_in_every_process():
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    procs = [subprocess.Popen([sys.executable, "-c", DRAW_ALL, str(HERE)], env=env | {"PYTHONHASHSEED": str(seed)},
+                              stdout=subprocess.PIPE, text=True) for seed in range(6)]
+    first, *others = [p.communicate(timeout=300)[0].splitlines() for p in procs]
+    assert all(p.returncode == 0 for p in procs) and len(first) > 400
+    for seed, other in enumerate(others, 1):
+        differ = [a.split(" (")[0] for a, z in zip(first, other) if a != z]
+        assert len(other) == len(first) and not differ, (seed, differ)
 
 
 class ExpertRun:

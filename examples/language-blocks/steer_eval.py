@@ -100,6 +100,9 @@ def _offered(state: steer.State) -> list[steer.Command]:
     """steer.allowed, less what commands.json says not to send and targets too near to move towards."""
 
     def near(command: steer.Command) -> bool:
+        # already over the bin it is to put the held block in: there is nowhere to go, and opening would do it
+        if command.verb == "put" and _about_bin(command, state) and steer.bin_of(state.at) == _bin(command):
+            return True
         if _about_bin(command, state):
             places = [steer.BINS[_bin(command)]]
         elif command.verb in ("pick up", "put", "move above"):
@@ -202,10 +205,10 @@ def _obey_cases() -> dict[tuple[int, str], tuple[steer.State, steer.Command]]:
              for seed, (_, block, jaws) in commands.items()}
     for seed, mine in pairs.items():
         pairs[seed] = [p for p in mine if _clear(states[seed], p[0])] or mine
-    blocks = _balanced({seed: list({x.verb for x, _ in mine}) for seed, mine in pairs.items()}, rng)
+    blocks = _balanced({seed: sorted({x.verb for x, _ in mine}) for seed, mine in pairs.items()}, rng)
     pairs = {seed: [p for p in mine if p[0].verb == blocks[seed]] for seed, mine in pairs.items()}
 
-    verbs = {seed: list({y.verb for _, y in mine}) for seed, mine in pairs.items()}
+    verbs = {seed: sorted({y.verb for _, y in mine}) for seed, mine in pairs.items()}
     # jaws closed on nothing would else say "open": half of those poses are asked for a bin
     closed = [seed for seed, s in states.items()
               if s.grip == b.CLOSED and not s.held and {"open", "move over"} <= set(verbs[seed])]
