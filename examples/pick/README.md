@@ -1,6 +1,6 @@
 # Pick
 
-Single-arm pick cells, with no task script; drive them from any Viam client or the plugin's `cell.py pick`.
+Single-arm pick cells, with no task script; drive them from any Viam client or the agent skill's `cell.py pick` (see [Build a cell with an agent](../../README.md#build-a-cell-with-an-agent)).
 
 - [`lite6-pick.json`](lite6-pick.json): a UFactory Lite6 and its gripper, a block and a bin. This is the smallest complete cell.
 - [`ur5e-pick.json`](ur5e-pick.json): the same cell with a UR5e and a Robotiq 2F-85.

@@ -63,20 +63,26 @@ manipulation, the ALOHA bimanual handover and a TIAGo++ semi-humanoid. To model 
 
 ## Build a cell with an agent
 
-The `mujoco-sim` Claude Code plugin in this repo builds a cell from a
-description: it creates a Viam machine, writes its config, runs viam-server on
-your computer, and runs and checks a pick-and-place task until it works.
+The `isaac-sim` plugin of
+[viamrobotics/viam-agentic-kit](https://github.com/viamrobotics/viam-agentic-kit)
+builds a cell from a description: it creates a Viam machine, writes its config,
+runs viam-server on your computer, and runs and checks a pick-and-place task
+until it works. Its simulation skill offers Isaac Sim or MuJoCo; ask for MuJoCo.
 
 You need `viam-server`, the `viam` CLI (`viam login`) and `uv`. Then:
 
 ```sh
-claude plugin marketplace add viam-labs/viam-mujoco-sim
-claude plugin install mujoco-sim@viam-mujoco-sim
+claude plugin marketplace add viamrobotics/viam-agentic-kit
+claude plugin install isaac-sim@viam
 ```
 
 and ask, from any directory: "Build a mujoco-sim cell where a UR5e picks a
 block from a table into a bin behind a low wall." The skill uses the Viam MCP
 server, which signs you in to Viam the first time.
+
+The skill, its `cell.py` and `twin.py` scripts and their tests lived in this
+repo's `plugin/` until plugin 0.1.17. What is left there is a pointer, so that
+an install from this repo's marketplace tells its user where the skill went.
 
 ## Things to know
 
@@ -173,11 +179,13 @@ The Lite6, UR5e and 2F-85 models are vendored from
 `assets/robotiq_2f85`, BSD-2-Clause). See `NOTICE`.
 
 To release, push a plain-semver tag such as `0.1.1`; the deploy workflow builds
-and publishes it. Before tagging, bump `MODULE_VERSION` in
-`plugin/skills/mujoco-sim-cell/SKILL.md` to the new tag (and the plugin's
-`version` in `plugin/.claude-plugin/plugin.json`); the deploy
-workflow refuses a tag the skill doesn't pin. If it does, delete the tag
-(`git push --delete origin <tag>; git tag -d <tag>`), commit the bump, and tag again.
+and publishes it. Then open a pull request on
+[viamrobotics/viam-agentic-kit](https://github.com/viamrobotics/viam-agentic-kit)
+that raises `MODULE_VERSION` in the simulation skill's
+`references/mujoco-cell.md` to the new tag, with anything the release changed
+for the skill (see that repo's README, "Keeping the kit in step with the
+MuJoCo module"). Until it merges, the skill keeps building cells with the
+release it pins.
 
 ## License
 
