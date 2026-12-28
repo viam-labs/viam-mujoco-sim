@@ -36,6 +36,8 @@ Attributes:
 
 DoCommand: status, play, pause, reset, set_prop_pose, get_prop_pose,
 measure, park_props, reimport. Shapes match the viam-labs:isaac-sim world.
+Also pause_at_sim_time and resume_sim_time, by which a caller steps the sim
+from one sim time to the next.
 """
 
 import asyncio
@@ -57,7 +59,7 @@ from viam.utils import ValueTypes, struct_to_dict
 from .. import FAMILY, NAMESPACE, robots
 from ..meshes import load_pieces, load_texture
 from ..shapes import GEOM_TYPES, geometry_shape, mj_size
-from ..sim import LOGGER, PROP_CONTACT_PRIORITY, PROP_SOLREF, Contribution, SimManager, WorldConfig
+from ..sim import LOGGER, PROP_CONTACT_PRIORITY, PROP_SOLREF, Contribution, SimManager, WorldConfig, _finite
 from .obstacle import _pose_quat
 
 # The running module, set by main.py: its parent connection to viam-server
@@ -305,6 +307,12 @@ class MujocoWorld(Generic, EasyResource):
             return {"ok": True}
         if cmd == "reset":
             sim.reset()
+            return {"ok": True}
+        if cmd == "pause_at_sim_time":
+            # answers once the sim gets there: this thread waits meanwhile
+            return sim.pause_at_sim_time(_finite(command.get("sim_time_s"), "sim_time_s")).result()
+        if cmd == "resume_sim_time":
+            sim.resume_sim_time()
             return {"ok": True}
         if cmd == "park_props":
             props = command.get("props") or []

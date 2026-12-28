@@ -124,11 +124,27 @@ Lights in a robot's MJCF (an arm, gripper or base) don't drop the sun.
 | `park_props` | `props`: list of names | `{poses: {name: {position, orientation_wxyz}}}`; returns props to their spawn poses. |
 | `measure` | `prop` | `{prop, size_m: [x, y, z], center_m: [x, y, z], top_z_m}` in the world frame, from the prop's surface points (a mesh's vertices). Handy for a mesh prop, whose size after `scale` isn't in the config and whose origin, the mesh file's, can sit off its middle. |
 | `reimport` | | `{imported, from_frame, missing}`: runs `import_geometry` again, replacing the last import. `from_frame` names the imported components whose geometry came from their frame config rather than `GetGeometries`. |
+| `pause_at_sim_time` | `sim_time_s` | `{sim_time_s, paused}`, once sim time reaches `sim_time_s`; stepping then stays stopped until the next `pause_at_sim_time` or `resume_sim_time`. |
+| `resume_sim_time` | | `{"ok": true}`; steps on with no time to stop at. |
 
 `real_time_factor` is sim seconds per wall second over the last two seconds.
 `slips` counts how often the sim fell more than 100 ms behind wall time and
 re-anchored. `warnings` holds MuJoCo's warning counts, such as
 `mjWARN_BADQACC`.
+
+`pause_at_sim_time` lets a caller step the sim from one sim time to the next
+and read it while it stands still. It answers with the sim's time, which is
+the first physics step at or after `sim_time_s`, or where the sim already is
+if it is past it. A step within half a microsecond short of `sim_time_s`
+counts as at it: the sim's clock is a running sum of timesteps, and drifts
+by nanoseconds. It answers early, with the time it has reached, when:
+
+- the sim is paused (`paused: true`); it stops at `sim_time_s` once played;
+- the sim was reset since the last answer (`paused: true`): it stays at the
+  start of the new run, so the caller sees its time went backwards;
+- another `pause_at_sim_time` replaced it (`paused: false`).
+
+While stepping is stopped this way, `status` still reports `playing: true`.
 
 ```json
 {"command": "set_prop_pose", "prop": "pick_block", "position": [0.3, 0.05, 0.02], "orientation_wxyz": [1, 0, 0, 0]}

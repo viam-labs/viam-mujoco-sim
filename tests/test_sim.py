@@ -286,3 +286,90 @@ def test_a_missing_parent_leaves_its_dependants_out_until_it_returns(sim):
     assert len(inits) == 3  # reset inits only what is built
     sim.set_contribution("base", _link("base", None, inits))
     assert sorted(inits[3:]) == ["arm", "base", "gripper"]  # back: init again
+
+
+def test_pause_at_sim_time_stops_stepping_there_until_resumed(sim, clock):
+    waiter = sim.pause_at_sim_time(0.05)
+    clock.now = 1.0  # wall time is far past it
+    sim.tick()
+    assert waiter.result(timeout=0) == {"sim_time_s": pytest.approx(0.05), "paused": True}
+    clock.now = 2.0
+    sim.tick()
+    assert sim.data.time == pytest.approx(0.05)
+    assert sim.slips == 0  # stopped, not behind
+
+    # a time already reached stops it where it is
+    assert sim.pause_at_sim_time(0.0).result(timeout=0) == {"sim_time_s": pytest.approx(0.05), "paused": True}
+
+    sim.resume_sim_time()
+    clock.now = 2.02
+    sim.tick()
+    assert sim.data.time == pytest.approx(0.07, abs=0.002)
+    assert sim.slips == 0
+
+
+def test_pause_at_sim_time_stops_a_sim_that_is_not_real_time(sim):
+    sim.configure_world(WorldConfig.from_attrs({"props": [BLOCK], "real_time": False}))
+    waiter = sim.pause_at_sim_time(0.01)
+    sim.tick()  # MAX_SUBSTEPS steps would run to 0.1
+    assert waiter.result(timeout=0) == {"sim_time_s": pytest.approx(0.01), "paused": True}
+
+
+def test_a_new_pause_at_sim_time_replaces_one_still_waiting(sim, clock):
+    first = sim.pause_at_sim_time(1.0)
+    second = sim.pause_at_sim_time(0.01)
+    assert first.result(timeout=0) == {"sim_time_s": 0.0, "paused": False}
+    clock.now = 1.0
+    sim.tick()
+    assert second.result(timeout=0) == {"sim_time_s": pytest.approx(0.01), "paused": True}
+
+
+def test_pause_at_sim_time_answers_at_once_while_the_sim_is_paused(sim, clock):
+    waiter = sim.pause_at_sim_time(0.05)
+    sim.pause()
+    assert waiter.result(timeout=0) == {"sim_time_s": 0.0, "paused": True}
+    assert sim.pause_at_sim_time(0.05).result(timeout=0) == {"sim_time_s": 0.0, "paused": True}
+
+    sim.play()
+    clock.now = 1.0
+    sim.tick()
+    assert sim.data.time == pytest.approx(0.05)
+
+
+def test_pause_at_sim_time_answers_a_reset_from_the_start_of_the_new_run(sim, clock):
+    # reset on the way to the time asked for
+    sim.advance(0.1)
+    waiter = sim.pause_at_sim_time(1.0)
+    sim.reset()
+    assert waiter.result(timeout=0) == {"sim_time_s": 0.0, "paused": True}
+
+    # reset while stopped: the next command hears of it
+    sim.advance(0.1)
+    assert sim.pause_at_sim_time(0.1).result(timeout=0)["sim_time_s"] == pytest.approx(0.1)
+    sim.reset()
+    assert sim.pause_at_sim_time(0.2).result(timeout=0) == {"sim_time_s": 0.0, "paused": True}
+    clock.now = 5.0
+    sim.tick()
+    assert sim.data.time == 0.0
+
+
+def test_a_waiting_pause_at_sim_time_fails_when_the_sim_stops(running_sim):
+    running_sim.configure_world(WorldConfig.from_attrs({}))
+    waiter = running_sim.pause_at_sim_time(1e9)
+    running_sim.request_stop()
+    with pytest.raises(RuntimeError, match="stopped"):
+        waiter.result(timeout=5)
+
+
+@pytest.mark.parametrize("real_time", [True, False])
+def test_pause_at_sim_time_stops_where_the_clock_has_rounded_short_of_the_time(sim, clock, real_time):
+    sim.configure_world(WorldConfig.from_attrs({"props": [BLOCK], "real_time": real_time}))
+    # MuJoCo's clock is a running sum of timesteps: minutes in, it is nanoseconds behind
+    behind = 5e-9
+    sim.data.time = 0.098 - behind
+    waiter = sim.pause_at_sim_time(0.1)
+    clock.now = 1.0
+    sim.tick()
+    stopped_at = waiter.result(timeout=0)["sim_time_s"]
+    assert stopped_at == pytest.approx(0.1 - behind, abs=1e-12)  # and not a step later
+    assert sim.pause_at_sim_time(0.1).result(timeout=0) == {"sim_time_s": stopped_at, "paused": True}
