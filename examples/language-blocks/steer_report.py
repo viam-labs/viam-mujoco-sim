@@ -38,7 +38,7 @@ def sign_flip(differences: Sequence[float], flips: int = FLIPS, seed: int = 0) -
     rng = random.Random(seed)
     observed = abs(sum(differences)) - 1e-9
     as_far = sum(abs(sum(d if rng.random() < 0.5 else -d for d in differences)) >= observed for _ in range(flips))
-    return as_far / flips
+    return (as_far + 1) / (flips + 1)  # the signs as observed count too, so never 0
 
 
 def _rate(k: int, n: int) -> str:
@@ -54,6 +54,11 @@ def _verdict(met: bool, n: int) -> str:
 
 def _table(*header: str) -> list[str]:
     return [f"| {' | '.join(header)} |", "|---" * len(header) + "|"]
+
+
+def _errors(rows) -> int:
+    """Runs the controller stopped with an error: scored failures, but look for a fault before the policy."""
+    return sum(r.get("ended") == "controller_error" for r in rows)
 
 
 def _by(runs: dict, controller: str, test: str) -> dict[str, dict[int, dict]]:
@@ -73,12 +78,13 @@ def _obey(controller: str, conditions: dict) -> list[str]:
     met = bool(poses) and k >= 0.8 * n and right >= 0.7 * len(poses)
     head = (f"Test 1 obedience, {controller}: {_verdict(met, len(poses))}: {k}/{n} runs {_rate(k, n)}, "
             f"{right}/{len(poses)} poses all three {_rate(right, len(poses))}")
-    lines = [head, "", *_table("run", "condition", "command", "success", "rate (95% CI)")]
+    lines = [head, "", *_table("run", "condition", "command", "success", "rate (95% CI)", "controller errors")]
     for condition in (*MAIN, "still", "point"):
         rows = conditions.get(condition, {}).values()
         total, wins = Counter(r["verb"] for r in rows), Counter(r["verb"] for r in rows if r["success"])
         lines += [f"| {controller} | {condition} | {verb} | {wins[verb]}/{total[verb]} "
-                  f"| {_rate(wins[verb], total[verb])} |" for verb in sorted(total)]
+                  f"| {_rate(wins[verb], total[verb])} | {_errors(r for r in rows if r['verb'] == verb)} |"
+                  for verb in sorted(total)]
     return lines
 
 
@@ -92,10 +98,11 @@ def _recover(controller: str, conditions: dict) -> list[str]:
     head = (f"Test 3 recovery, {controller}: {_verdict(gain >= 20 - 1e-9 and p < 0.05, len(paired))}: commands "
             f"{gain:+.1f} points over none on {len(paired)} paired seeds, McNemar p = {p:.4f} "
             f"(only commands {only_commands}, only none {only_none})")
-    lines = [head, "", *_table("run", "condition", "success", "rate (95% CI)")]
+    lines = [head, "", *_table("run", "condition", "success", "rate (95% CI)", "controller errors")]
     for condition, rows in (("none", none), ("commands", commands)):
         k = sum(r["success"] for r in rows.values())
-        lines.append(f"| {controller} | {condition} | {k}/{len(rows)} | {_rate(k, len(rows))} |")
+        lines.append(f"| {controller} | {condition} | {k}/{len(rows)} | {_rate(k, len(rows))} "
+                     f"| {_errors(rows.values())} |")
     return lines
 
 
@@ -109,20 +116,20 @@ def _long(controller: str, conditions: dict) -> list[str]:
             f"blocks_recover places {mean:+.2f} blocks over full on {len(paired)} paired seeds, "
             f"sign-flip p = {p:.4f} ({FLIPS} flips)")
     lines = [head, "", *_table("run", "condition", "runs", "mean blocks placed", "all six", "wrong bin", "lost",
-                              "recoveries")]
+                              "recoveries", "controller errors")]
     for condition in ("full", "blocks", "blocks_recover"):
         if rows := list(conditions.get(condition, {}).values()):
             lines.append(
                 f"| {controller} | {condition} | {len(rows)} | {sum(r['placed'] for r in rows) / len(rows):.2f} "
                 f"| {sum(r['success'] for r in rows)} | {sum(r['wrong_bin'] for r in rows)} "
-                f"| {sum(r['lost'] for r in rows)} | {sum(r['recoveries'] for r in rows)} |")
+                f"| {sum(r['lost'] for r in rows)} | {sum(r['recoveries'] for r in rows)} | {_errors(rows)} |")
     return lines
 
 
 def _no_harm(controller: str, rows: dict[int, dict]) -> list[str]:
     k = sum(r["success"] for r in rows.values())
     line = f"Test 2 no harm, {controller}: {_verdict(k >= 32, len(rows))}: {k}/{len(rows)} {_rate(k, len(rows))}"
-    return [f"{line}, needs 32/48"]
+    return [f"{line}, needs 32/48, {_errors(rows.values())} controller errors"]
 
 
 def report(rows: list[dict]) -> str:
@@ -136,7 +143,7 @@ def report(rows: list[dict]) -> str:
             if row["seed"] not in TESTS[row["test"]][row["condition"]]:
                 continue  # a rehearsal
             runs[row["controller"], row["test"], row["condition"], row["seed"]] = row
-        elif row["condition"] == "seen" and row["seed"] in HARM_SEEDS and len(row["order"]) == 3:
+        elif row["condition"] == "seen" and not row.get("self_driven") and row["seed"] in HARM_SEEDS and len(row["order"]) == 3:
             runs[row["controller"], "harm", "seen", row["seed"]] = row
     lines = ["Grip assist: squeeze 10. Commands are given and judged from true simulator state."]
     if errors:

@@ -240,30 +240,42 @@ starts the controller, watches and stops it. Times count from the controller's f
 | `long` | 32000-32047 | `full`: one six-clause sentence. `blocks`: one `put` at a time. `blocks_recover`: and recovery | all six are placed within 180 s | `blocks_recover` places at least 1 block more than `full`, sign-flip p < 0.05 |
 | no harm | 12000-12047 | `eval.py --condition seen --blocks 3`, on `language-blocks.json` | as `eval.py` | 32 of 48 |
 
-What `obey` asks for, per seed, is fixed: only commands that are safe in that pose, not already done and not about
-a target within 60 mm sideways, and each verb equally often (8 of each direction; 16 of `pick up`, `put`,
-`move above`, `open`, `close`, `move over`). The pose is `steer.start_state(seed)` where it can take the seed's
-commands, else `start_state(seed + k * 100000)`: `pick up` and `put` need open, empty jaws, so 20 of the 48 are
-such substitutes, and few hold a block. The rules:
+What `obey` asks for, per seed, is fixed: only commands that are safe in that pose, not already done, not one
+`commands.json` says not to send and not about a target within 60 mm sideways. The pose is
+`steer.start_state(seed)` if it takes a command of each type, else `start_state(seed + k * 100000)` (30008, 30009
+and 30036). That gives 21 poses with open, empty jaws, 15 holding a block and 12 closed on nothing. Within a type
+the verbs are asked as equally often as the poses allow: `pick up`, `put`, `move above` 16 each; `move over` 24,
+`close` 14, `open` 10 (half the closed-empty poses are asked for a bin, so the jaws don't give the answer away);
+`move up` 15 (the low poses offer no other direction) and the other directions 6 or 7. A pose's `put` and
+`move over` never name the same bin. Directions with 60 mm of room, and blocks that stand clear of the others,
+are preferred. The rules:
 
 - a direction: at least 40 mm of net travel, within 45° of it;
-- a block or bin: the command's own end (`steer.done`), or at least 40 mm of sideways travel with the named
-  target closer in angle than every other block outside the bins (or the other bin), and within 45°;
+- a block, or a bin (`move over`, and `put` of the block already held): the command's own end (`steer.done`), or
+  at least 40 mm of sideways travel with the named target closer in angle than every other block outside the
+  bins (or the other bin), and within 45°. A block the tool starts over, within 25 mm, is not compared;
 - `open`, `close`: the jaws got there; `hold still`: never 20 mm from the start.
 
 A recovery command is followed by the next once it has finished (`move up`: at the top of the work area) or after
-5 s; jaws still closed on nothing get `open the gripper` again, never a `pick up`. `none` is the one case that
-asks for a block with the jaws closed on nothing, on purpose.
+5 s; jaws still closed on nothing get `open the gripper` again, never a `pick up`, and nothing is sent to a full
+gripper on one reading. `none` is the one case that asks for a block with the jaws closed on nothing, on purpose.
 
 In `long`, the three conditions share the seed's layout and order of the six (colour, bin) places. The score is
 the places filled at rest, so either block of a colour fills its place and a second one in the same bin adds
 nothing. With one command at a time, the next is sent when the last is done, or when a block of its colour goes
 into the other bin or off the table: that place is not asked for again, and a bin that already holds the colour is
-never named. `blocks_recover` recovers after 3 s closed on nothing and then sends the same `put` again.
+never named. `blocks` has no recovery: once the jaws are closed on nothing it sends nothing new, even if a block
+of the current colour is lost meanwhile.
+
+`blocks_recover` recovers after 3 s closed on nothing and then sends the same `put` again. If the gripper holds a
+block by then, it sends the `put` for that block's colour instead: the current place if the colour matches, else
+another open place of that colour, else the given-up one, into the bin that doesn't hold the colour (there is no
+other safe way to empty the gripper).
 
 ```sh
 e=examples/language-blocks
 uv run python $e/steer_eval.py --controller language-steer --test obey      # 184 runs, about 1 h
+uv run python $e/steer_report.py $e/steer-language-steer-obey.jsonl         # the gate
 uv run python $e/eval.py --controller language-steer --condition seen --blocks 3 --seeds 12000-12047  # old scene
 uv run python $e/steer_eval.py --controller language-steer --test recover   # 96 runs, about 1 h; only if obey passed
 uv run python $e/steer_eval.py --controller language-steer --test long      # 144 runs, up to 8 h; only if obey passed
@@ -275,7 +287,8 @@ uv run python $e/steer_report.py $e/steer-*-{obey,recover,long}.jsonl $e/eval-*-
 
 Rows go to `steer-<controller>-<test>.jsonl`; a rerun runs only what is missing or ended in an error, so move the
 file away before measuring a retrained model. Runs are shuffled. `steer_report.py` counts each condition's own
-seeds, and calls a test with fewer than 48 of them `incomplete`.
+seeds, calls a test with fewer than 48 of them `incomplete`, and counts the runs that the controller ended with an
+error: those are failures, so look for a camera or policy-server fault before blaming the policy.
 
 ## Training
 

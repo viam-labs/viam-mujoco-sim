@@ -12,6 +12,7 @@ import signal
 import sys
 import time
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -1164,13 +1165,57 @@ MAIN = ("move", "block", "jaws_or_bin")
 
 def target_distances(state, command):
     """How far the tool is, sideways, from what the command is about: every block or bin that would do."""
-    if command.verb == "move over":
-        return [math.dist(state.at[:2], steer.BINS[command.target])]
+    if command.verb == "move over" or (command.verb == "put" and state.held):
+        return [math.dist(state.at[:2], steer.BINS[bin_named(command)])]
     if command.verb not in ("pick up", "put", "move above"):
         return []
     colour = next(c for c in b.COLOURS if f"{c} block" in command.text)
     names = [command.target] if " at [" in command.text else steer._outside(state, colour)
     return [math.dist(state.at[:2], state.blocks[n][:2]) for n in names]
+
+
+def bin_named(command):
+    return next(n for n in steer.BINS if f"{n} bin" in command.text)
+
+
+def offers(state):
+    """What obey may ask for in a state: allowed, not on do_not_send, and nothing too near to move towards."""
+    return [c for c in steer.allowed(state)
+            if not (c.verb == "close" and state.at[2] < b.LOW_MM)
+            and all(d >= 60 for d in target_distances(state, c))]
+
+
+def types(state):
+    """The commands of each of obey's three types."""
+    commands = offers(state)
+    return ([c for c in commands if c.verb in steer.DIRECTIONS],
+            [c for c in commands if c.verb in ("pick up", "put", "move above")],
+            [c for c in commands if c.verb in ("open", "close", "move over")])
+
+
+def one_motion(block, jaws):
+    return block.verb == "put" and jaws.verb == "move over" and bin_named(block) == bin_named(jaws)
+
+
+def takes_all_three(state):
+    move, block, jaws = types(state)
+    return bool(move) and any(not one_motion(x, y) for x in block for y in jaws)
+
+
+def clear(state, command):
+    """The named block is at least 20 degrees from every other colour as seen from the tool, and no other block
+    is 25 to 60 mm from the tool. Always so for a command that is not about a block on the table."""
+    if command.verb not in ("pick up", "put", "move above") or command.target == state.held:
+        return True
+    colour = next(c for c in b.COLOURS if f"{c} block" in command.text)
+    table = {n: p[:2] for n, p in state.blocks.items() if n != state.held and not steer.bin_of(p)}
+    named = [command.target] if " at [" in command.text else [n for n in table if steer.colour_of(n) == colour]
+    away = {n: math.dist(state.at[:2], p) for n, p in table.items()}
+    heading = {n: math.degrees(math.atan2(p[1] - state.at[1], p[0] - state.at[0])) for n, p in table.items()}
+    return (not any(25 <= away[n] < 60 for n in table if n not in named)
+            and all(abs((heading[n] - heading[m] + 180) % 360 - 180) >= 20
+                    for n in named for m in table
+                    if away[m] > 25 and steer.colour_of(m) != steer.colour_of(n)))
 
 
 def check_case(seed, state, command):
@@ -1184,23 +1229,105 @@ def check_case(seed, state, command):
     assert not (command.verb == "close" and state.at[2] < b.LOW_MM)  # commands.json's do_not_send
 
 
-def test_obey_commands_are_safe_new_and_balanced_over_one_pose_each():
-    cases = {(seed, c): steer_eval.obey_case(seed, c) for seed in OBEY for c in MAIN}
+def obey_cases():
+    return {(seed, c): steer_eval.obey_case(seed, c) for seed in OBEY for c in MAIN}
+
+
+def test_obey_asks_three_safe_new_commands_of_each_pose_and_keeps_the_seeds_own_pose():
+    cases = obey_cases()
     for (seed, condition), (state, command) in cases.items():
         check_case(seed, state, command)
         assert state == cases[seed, "move"][0]  # one start pose, three commands
         assert " at [" not in command.text
+        assert command.verb in {c.verb for c in types(state)[MAIN.index(condition)]}
+    for seed in OBEY:
+        state = cases[seed, "move"][0]
+        assert (state == steer.start_state(seed)) == takes_all_three(steer.start_state(seed)), seed
+        assert not one_motion(cases[seed, "block"][1], cases[seed, "jaws_or_bin"][1]), seed
+    assert sum(cases[s, "move"][0] == steer.start_state(s) for s in OBEY) >= 45
+
+
+def test_obey_asks_each_verb_often_and_the_pose_does_not_give_it_away():
+    cases = obey_cases()
     verbs = {c: Counter(cases[seed, c][1].verb for seed in OBEY) for c in MAIN}
-    assert set(verbs["move"]) == set(steer.DIRECTIONS)
-    assert set(verbs["block"]) == {"pick up", "put", "move above"}
-    assert set(verbs["jaws_or_bin"]) == {"open", "close", "move over"}
-    for counts in verbs.values():
-        assert max(counts.values()) - min(counts.values()) <= 1, counts
-    for seed in OBEY:  # a put with nothing held is a block command
-        state, command = cases[seed, "block"]
-        assert command.verb != "put" or state.held is None
-    # the pose is the seed's own wherever the balance lets it be
-    assert sum(cases[s, "move"][0] == steer.start_state(s) for s in OBEY) >= 24
+    assert set(verbs["move"]) == set(steer.DIRECTIONS) and min(verbs["move"].values()) >= 5
+    for seed in OBEY:  # evenly: no pose could take a direction asked two times less often
+        state, command = cases[seed, "move"]
+        for other in types(state)[0]:
+            if steer._room(state, other.verb) >= 60:
+                assert verbs["move"][command.verb] - verbs["move"][other.verb] <= 1, (seed, command.verb, other.verb)
+    assert set(verbs["block"]) == {"pick up", "put", "move above"} and min(verbs["block"].values()) >= 12
+    assert set(verbs["jaws_or_bin"]) == {"open", "close", "move over"} and min(verbs["jaws_or_bin"].values()) >= 9
+    empty_closed = [s for s in OBEY if cases[s, "move"][0].grip == b.CLOSED and not cases[s, "move"][0].held]
+    asked = Counter(cases[s, "jaws_or_bin"][1].verb for s in empty_closed)
+    assert asked["move over"] >= len(empty_closed) // 2 and asked["open"] >= len(empty_closed) // 2
+    assert any(cases[s, "block"][1].verb == "put" and cases[s, "block"][0].held for s in OBEY)
+
+
+def test_obey_prefers_directions_with_room_and_blocks_that_stand_clear():
+    cases = obey_cases() | {(s, "point"): steer_eval.obey_case(s, "point") for s in range(30100, 30120)}
+    for (seed, condition), (state, command) in cases.items():
+        if condition == "move" and any(steer._room(state, v) >= 60 for v in steer.DIRECTIONS):
+            assert steer._room(state, command.verb) >= 60, (seed, command.verb)
+        if condition in ("block", "point") and not clear(state, command):
+            others = [c for c in types(state)[1] if c.verb == command.verb and " at [" not in command.text]
+            assert not any(clear(state, c) for c in others), (seed, command.text)
+
+
+class ExpertRun:
+    """The scripted expert carrying out an obey case, lag seconds behind the stream, the blocks and the tool up
+    to 1.5 mm from where the start state puts them."""
+
+    def __init__(self, seed, condition, lag, noise):
+        self.state, command = steer_eval.obey_case(seed, condition)
+        rng = random.Random(f"noise {noise} {seed} {condition}")
+
+        def off(point):  # noise 0: none
+            return tuple(v + bool(noise) * rng.uniform(-1.5, 1.5) / math.sqrt(3) for v in point)
+
+        blocks = {n: (*off(p[:2]), p[2]) for n, p in self.state.blocks.items()}
+        state = replace(self.state, at=off(self.state.at), blocks=blocks)
+        self.track, self.lag = b.Track([(0.0, state.at, state.yaw, state.grip)]), lag
+        steer.perform(self.track, [], state, command, random.Random(f"expert {seed}"))
+        self.places = positions(state.blocks, state.held, state.at)
+        self.held = state.held
+        self.trial = steer_eval.Obey(seed, condition)
+
+    def seen(self, t):
+        point, _, grip = self.track.sample(max(t - self.lag, 0.0))
+        if grip == b.OPEN:
+            if self.held:  # it falls
+                x, y, _ = self.places[self.held]
+                self.places = self.places | {self.held: [x, y, b.PLACE_Z_MM / 1000]}
+            self.held = None
+        elif self.held is None:  # a block where the jaws closed is between them
+            self.held = next((n for n, p in self.places.items()
+                              if math.dist([v * 1000 for v in p], point) < 10), None)
+        places = self.places
+        if self.held:
+            places = places | {self.held: [point[0] / 1000, point[1] / 1000, (point[2] - 5) / 1000]}
+            self.places = places
+        return steer_eval.Seen(places, self.held is not None, 100.0 if grip == b.OPEN else 0.0, point)
+
+    def succeeds(self):
+        seen = self.seen(0.0)
+        self.trial.begin(seen)
+        for tick in range(1, 41):
+            seen = self.seen(tick / 10)
+            self.trial.step(tick / 10, seen)
+            if self.trial.ended:
+                break
+        row = {}
+        self.trial.score(row, seen, seen)
+        return row["success"]
+
+
+def test_the_scripted_expert_passes_every_obey_run_with_lag_and_noise():
+    cases = [(s, c) for s in OBEY for c in MAIN] + [(s, "point") for s in range(30100, 30120)]
+    failed = [(s, c, lag, noise, steer_eval.obey_case(s, c)[1].text)
+              for s, c in cases for lag in (0.0, 0.5, 1.0) for noise in range(4)
+              if not ExpertRun(s, c, lag, noise).succeeds()]
+    assert not failed, (len(failed), failed[:8])
 
 
 def test_still_and_point_have_twenty_runs_and_point_at_one_of_two():
@@ -1278,6 +1405,30 @@ def test_a_block_command_is_met_by_moving_at_it_and_no_other():
     assert obeyed(pick, moved(60, 0), both) and obeyed(pick, moved(60, -90), both)
     binned = world(red_block=ahead, green_block=steer.BINS["grey"])
     assert obeyed(pick, moved(60, 40), binned)
+
+
+def test_a_block_the_tool_starts_over_is_not_in_the_comparison():
+    pick = command_of("pick up the red block", "pick up", "red-block")
+    ahead = (700, -100)
+    # 0, 1 and 20 mm from the tool, the last two just where it goes, 10 degrees off the red one
+    for off in (0, 1, 20):
+        places = world(red_block=ahead, green_block=moved(off, 10)[:2])
+        assert obeyed(pick, moved(60, 10), places), off
+    # farther off, it counts
+    assert not obeyed(pick, moved(60, 10), world(red_block=ahead, green_block=moved(30, 10)[:2]))
+
+
+def test_a_put_of_the_held_block_is_judged_on_the_bin():
+    put = command_of("put the red block in the yellow bin", "put", "red-block")
+    state = state_of(FROM, b.CLOSED, "red-block", {})
+    places = world(red_block=FROM[:2], red_block_2=(500, 100))  # the other red lies to the left
+
+    def met(end, done=False):
+        return steer_eval.obeyed(put, state, places, FROM, end, math.dist(FROM, end), done)
+
+    assert met(moved(60, -90)) and not met(moved(60, 90))  # to the yellow bin, not at the other red
+    assert not met(moved(60, -90 + 46)) and not met(moved(39.9, -90))
+    assert met(FROM, done=True)
 
 
 def test_a_pointed_command_takes_only_the_block_pointed_at():
@@ -1776,6 +1927,7 @@ def test_the_sign_flip_test_matches_a_known_example():
     # 3, 1, -1: of the eight sign patterns only the two that give +-1 fall short of 3
     assert steer_report.sign_flip([3, 1, -1]) == pytest.approx(6 / 8, abs=0.02)
     assert steer_report.sign_flip([0, 0, 0]) == 1.0
+    assert steer_report.sign_flip([1] * 48) == 1 / 10_001  # never 0
     assert steer_report.sign_flip([2, 1, 0, 1]) == steer_report.sign_flip([2, 1, 0, 1])  # a fixed seed
 
 
@@ -1826,3 +1978,200 @@ def test_a_controller_that_stops_with_an_error_obeyed_nothing(after_s):
 def test_runs_on_other_seeds_do_not_count():
     rows = recovery(48, 0, 0) + [result("recover", c, 9, False) for c in ("none", "commands")]
     assert "48/48" in steer_report.report(rows) and "48/49" not in steer_report.report(rows)
+
+
+# -- steer_eval.py: held blocks in a recovery, readings that miss, policies that ignore words ---------------
+
+
+class Grabs(Misses):
+    """Misses, then takes `take` during "move up", and obeys from then on."""
+
+    def __init__(self, take):
+        super().__init__()
+        self.take, self.took = take, False
+
+    def __call__(self, cell, text, t):
+        if text == "move up" and not self.took:
+            lifts(cell, self.take)
+            self.took = True
+        super().__call__(cell, text, t)
+
+
+def test_a_block_held_after_a_recovery_is_put_where_it_is_still_wanted():
+    _, clauses = steer_eval.long_case(LONG)
+    colour, name = clauses[0]
+    row, policy, _ = long_run("blocks_recover", Grabs(f"{colour}-block"))
+    said = [text for _, text in policy.texts]
+    assert said[:4] == [put_text(colour, name), "open the gripper", "move up", put_text(colour, name)]
+    assert (row["placed"], row["ended"]) == (6, "complete"), row
+    # one of another colour: that colour's next clause
+    other = next(c for c, _ in clauses if c != colour)
+    wanted = next(n for c, n in clauses if c == other)
+    row, policy, _ = long_run("blocks_recover", Grabs(f"{other}-block"))
+    said = [text for _, text in policy.texts]
+    assert said[:4] == [put_text(colour, name), "open the gripper", "move up", put_text(other, wanted)]
+    assert (row["placed"], row["ended"]) == (6, "complete"), row
+
+
+def test_a_held_block_with_no_open_place_goes_to_the_bin_without_its_colour():
+    _, clauses = steer_eval.long_case(LONG)
+    colour, name = clauses[0]
+    other = next(n for n in steer.BINS if n != name)
+    blocks = steer.layout(LONG)
+    trial = steer_eval.Long(LONG, "blocks_recover", HOME)
+    places = positions(blocks, None, HOME)
+    seen = steer_eval.Seen(places, False, 100.0, HOME)
+    assert trial.begin(seen) == put_text(colour, name)
+    # the red went into the other bin: that place is filled, the one asked for is given up
+    x, y = steer.BINS[other]
+    places = places | {f"{colour}-block": [x / 1000, y / 1000, 0.03]}
+    seen = steer_eval.Seen(places, False, 100.0, HOME)
+    said = [text for t in (1, 2) if (text := trial.step(t, seen))]
+    assert said and colour not in said[0]
+    empty = steer_eval.Seen(places, False, 0.0, HOME)
+    recovery = [text for t in (3, 4, 6) if (text := trial.step(t, empty))]
+    assert recovery == ["open the gripper"]
+    second = f"{colour}-block-2"
+    held = steer_eval.Seen(places | {second: [HOME[0] / 1000, HOME[1] / 1000, HOME[2] / 1000]}, True, 40.0, HOME)
+    said = [text for t in (12, 13, 18, 19, 20) if (text := trial.step(t, held))]
+    assert said == ["move up", put_text(colour, name)]
+
+
+def test_a_place_spoiled_during_a_recovery_is_not_asked_for_again_with_the_other_block_held():
+    _, clauses = steer_eval.long_case(LONG)
+    colour, name = clauses[0]
+    other = next(n for n in steer.BINS if n != name)
+    trial = steer_eval.Long(LONG, "blocks_recover", HOME)
+    places = positions(steer.layout(LONG), None, HOME)
+    trial.begin(steer_eval.Seen(places, False, 100.0, HOME))
+    empty = steer_eval.Seen(places, False, 0.0, HOME)
+    assert [text for t in (0, 1, 4) if (text := trial.step(t, empty))] == ["open the gripper"]
+    # one block of the colour falls off the table, and the arm comes up with the other
+    at = [v / 1000 for v in HOME]
+    held = steer_eval.Seen(places | {f"{colour}-block": [2.0, 0.0, 0.03], f"{colour}-block-2": at}, True, 40.0, HOME)
+    said = [text for t in (10, 11, 16, 17) if (text := trial.step(t, held))]
+    assert said == ["move up", put_text(colour, other)]
+
+
+def test_one_missed_holding_reading_does_not_send_a_pick_up_to_a_full_gripper():
+    start, target, _ = recover_case()
+    other = next(n for n in start.blocks if steer.colour_of(n) != steer.colour_of(target))
+
+    class Flickers(SixCell):
+        polls = 0
+
+        async def is_holding_something(self, **kwargs):
+            status = await super().is_holding_something()
+            if self.held and self.clock.monotonic() >= self.miss_from:
+                self.polls += 1
+                if self.polls % 4 == 0:  # one reading in four misses
+                    status.is_holding_something = False
+            return status
+
+    cell = Flickers()
+    cell.miss_from = float("inf")
+
+    def act(c, text, t):
+        if text == "open the gripper":
+            c.closed = False
+        elif text == "move up" and c.held is None:
+            lifts(c, other)
+            c.miss_from = c.clock.monotonic()
+
+    policy = Policy(cell, act)
+    evaluate(cell, policy, "recover", RECOVER, "commands")
+    assert [text for _, text in policy.texts] == ["open the gripper", "move up"]
+
+
+def test_long_is_scored_on_two_readings_of_the_gripper():
+    """A block held low over a bin is not in it, though the last reading misses it."""
+    trial = steer_eval.Long(LONG, "full", HOME)
+    x, y = steer.BINS["grey"]
+    places = world(red_block=(x, y))
+    held = steer_eval.Seen(places, True, 40.0, (x, y, 35.0))
+    missed = steer_eval.Seen(places, False, 40.0, (x, y, 35.0))
+    for readings, filled in (((held, missed), 0), ((missed, held), 0), ((missed, missed), 1)):
+        row = {}
+        trial.score(row, readings[1], readings[0])
+        assert row["placed"] == filled, readings
+
+
+def towards(cell, x, y, z, mm=15.0):
+    """One poll's travel towards a point, at about 150 mm/s."""
+    away = math.dist(cell.tool, (x, y, z))
+    f = min(1.0, mm / away) if away else 0.0
+    cell.move_tool([a + f * (z_ - a) for a, z_ in zip(cell.tool, (x, y, z))])
+
+
+def nearest_block(cell):
+    places = [[v * 1000 for v in p] for n, p in cell.positions.items()
+              if n != cell.held and steer.where(p) == "table"]
+    if not places:
+        return
+    x, y, _ = min(places, key=lambda p: math.dist(p[:2], cell.tool[:2]))
+    towards(cell, x, y, b.GRASP_Z_MM)
+
+
+def let_go(cell):
+    cell.closed, cell.held = False, None
+
+
+def toggles():
+    had = []
+
+    def act(cell, text, t):
+        nearest_block(cell)
+        if not had:
+            had.append(cell.closed)
+        if had[0]:
+            let_go(cell)
+        else:
+            cell.closed = True
+
+    return act
+
+
+# policies that never read the instruction
+DEAF = {"still": lambda: None,
+        "down": lambda: lambda cell, text, t: towards(cell, *cell.tool[:2], b.GRASP_Z_MM),
+        "open": lambda: lambda cell, text, t: let_go(cell),
+        "nearest": lambda: lambda cell, text, t: nearest_block(cell),
+        "toggle": toggles}
+
+
+@pytest.mark.parametrize("name", DEAF)
+def test_a_policy_that_ignores_words_is_far_under_the_obedience_gate(name):
+    rows = {}
+    for seed in OBEY:
+        for condition in MAIN:
+            cell = SixCell()
+            rows[seed, condition] = evaluate(cell, Policy(cell, DEAF[name]()), "obey", seed, condition)
+    assert not any(r["error"] for r in rows.values())
+    runs = sum(r["success"] for r in rows.values())
+    poses = sum(all(rows[s, c]["success"] for c in MAIN) for s in OBEY)
+    print(f"{name}: {runs}/144 runs, {poses}/48 poses")
+    assert runs < 0.6 * 144 and poses < 0.25 * 48
+
+
+# -- steer_report.py: what else it shows and skips ---------------------------------------------------------
+
+
+def test_the_report_counts_controller_errors_per_condition():
+    rows = recovery(48, 0, 0)
+    rows[0]["ended"] = rows[2]["ended"] = "controller_error"
+    text = steer_report.report(rows)
+    assert "controller errors" in text
+    assert "| vla | none | 48/48 | 100% (93-100%) | 2 |" in text and "| vla | commands | 48/48 | 100% (93-100%) | 0 |" in text
+    rows = obedience({})
+    rows[0]["ended"] = "controller_error"
+    assert "| vla | move | move left | 48/48 | 100% (93-100%) | 1 |" in steer_report.report(rows)
+    rows = long_rows([3] * 48, [4] * 48)
+    rows[0]["ended"] = "controller_error"
+    assert "| vla | full | 48 | 3.00 | 0 | 0 | 0 | 0 | 1 |" in steer_report.report(rows)
+
+
+def test_a_self_driven_run_is_not_a_no_harm_run():
+    harm = [{"controller": "vla", "condition": "seen", "seed": 12000 + i, "success": True, "error": "",
+             "order": list(b.COLOURS), "self_driven": False} for i in range(48)]
+    later = [{**r, "success": False, "self_driven": True} for r in harm]
+    assert "48/48" in verdict(harm + later, 2)
