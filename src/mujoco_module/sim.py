@@ -126,6 +126,11 @@ REST_MPS, REST_RADPS = 0.01, 0.1
 SETTLE_S = 0.1  # at rest this long: it has landed, and touches count from now on
 SPAWN_OVERLAP_M = 0.002  # deeper than this into something at its spawn pose: not respawned
 SLIP_THRESHOLD_S = 0.1
+# pause_at_sim_time counts a time reached from this far short of it. MuJoCo's
+# clock is a running sum of timesteps and is nanoseconds behind within minutes:
+# held to the exact time, it would stop a whole step late. The data manager
+# counts a time reached from a microsecond short, so this has to stay under that.
+PAUSE_AT_TOLERANCE_S = 5e-7
 RTF_WINDOW_S = 2.0
 # Held while geom groups are rewritten (a ray cast hiding its sensor's parent,
 # on the sim thread) and while a renderer reads them (update_scene, on the
@@ -572,6 +577,12 @@ class SimManager:
         self.dynamic_props: dict[str, DynamicProp] = {}  # live ones, by body name
         self.static_shapes: dict[str, StaticShape] = {}  # by component name
         self.playing = True
+        # pause_at_sim_time: the sim time stepping stops at (None: nowhere), the
+        # command still waiting to get there, and the sim time last answered
+        # with, which a reset since then puts the sim behind
+        self._pause_at: float | None = None
+        self._pause_waiter: Future | None = None
+        self._pause_answered = 0.0
         self.slips = 0
         self._anchor_wall = 0.0
         self._anchor_sim = 0.0
@@ -634,6 +645,9 @@ class SimManager:
                     break
                 if future.set_running_or_notify_cancel():
                     future.set_exception(RuntimeError("the simulator has stopped"))
+            waiter, self._pause_waiter = self._pause_waiter, None
+            if waiter is not None:  # the thread serving it would wait forever, and block exit
+                waiter.set_exception(RuntimeError("the simulator has stopped"))
             pool, self._render_pool = self._render_pool, None
             if pool is not None:
                 pool.submit(self._close_renderers)  # on the thread that made them
@@ -981,19 +995,22 @@ class SimManager:
         if self.model is None or self.data is None or not self.playing:
             return False
         assert self.cfg is not None
+        limit = math.inf if self._pause_at is None else self._pause_at
         substeps = 0
         if not self.cfg.real_time:
-            for _ in range(MAX_SUBSTEPS):
+            while self.data.time < limit and substeps < MAX_SUBSTEPS:
                 self.step_once()
                 substeps += 1
         else:
             target = self._anchor_sim + (self._clock() - self._anchor_wall)
-            while self.data.time < target - 1e-9 and substeps < MAX_SUBSTEPS:
+            while self.data.time < min(limit, target - 1e-9) and substeps < MAX_SUBSTEPS:
                 self.step_once()
                 substeps += 1
-            if target - self.data.time > SLIP_THRESHOLD_S:
+            if min(limit, target) - self.data.time > SLIP_THRESHOLD_S:
                 self.slips += 1
                 self._reanchor()
+        if self.data.time >= limit:
+            self._answer_pause_at(paused=True)
         self._sample_rtf()
         return substeps > 0
 
@@ -1055,8 +1072,62 @@ class SimManager:
         def pause() -> None:
             self.playing = False
             self._rtf_samples.clear()
+            self._answer_pause_at(paused=True)  # short of its time until played again
 
         self.run(pause)
+
+    def pause_at_sim_time(self, sim_time: float) -> Future:
+        """Have stepping stop once sim time reaches sim_time, and stay stopped
+        until the next pause_at_sim_time or resume_sim_time. A time already
+        reached stops it where it is. play and pause work as ever short of
+        that time.
+
+        The future resolves to {sim_time_s, paused}: the sim's time and whether
+        it is stopped. That is once it gets there, or as soon as it won't:
+        it is paused, it was reset, or another pause_at_sim_time replaced this
+        one (paused: false, as it is still running).
+
+        A sim reset since the last answer stops where it is and answers at
+        once. The caller sees time went backwards before the new run has moved
+        on, where it would otherwise run unseen to a time of the old run."""
+
+        def arm() -> Future:
+            self.require_world()
+            assert self.data is not None
+            self._answer_pause_at(paused=False)
+            now = float(self.data.time)
+            reset = now < self._pause_answered
+            self._pause_at = now if reset else sim_time - PAUSE_AT_TOLERANCE_S
+            waiter: Future = Future()
+            if not self.playing or now >= self._pause_at:
+                waiter.set_result(self._pause_at_answer(paused=True))
+            else:
+                self._pause_waiter = waiter
+                self._reanchor()  # wall time passed while stepping was stopped
+            return waiter
+
+        return self.run(arm)
+
+    def resume_sim_time(self) -> None:
+        """Step on with no sim time to stop at."""
+
+        def resume() -> None:
+            self._answer_pause_at(paused=False)
+            self._pause_at = None
+            self._reanchor()
+
+        self.run(resume)
+
+    def _pause_at_answer(self, paused: bool) -> dict[str, Any]:
+        assert self.data is not None
+        self._pause_answered = float(self.data.time)
+        return {"sim_time_s": self._pause_answered, "paused": paused}
+
+    def _answer_pause_at(self, paused: bool) -> None:
+        """Answer the pause_at_sim_time still waiting, if one is. Sim thread."""
+        waiter, self._pause_waiter = self._pause_waiter, None
+        if waiter is not None:
+            waiter.set_result(self._pause_at_answer(paused))
 
     def reset(self) -> None:
         def reset() -> None:
@@ -1075,6 +1146,10 @@ class SimManager:
             self.slips = 0
             self._rtf_samples.clear()
             self._reanchor()
+            if self._pause_at is not None:
+                # the new run waits at its start for pause_at_sim_time's caller to hear of it
+                self._pause_at = float(self.data.time)
+                self._answer_pause_at(paused=True)
 
         self.run(reset)
 

@@ -87,6 +87,25 @@ def test_world_commands(cell):
     assert run(world.do_command({"command": "play"})) == {"ok": True}
 
 
+def test_world_pauses_at_a_sim_time_until_resumed(cell):
+    world, _, _ = cell
+
+    def sim_time():
+        return run(world.do_command({"command": "status"}))["sim_time"]
+
+    target = sim_time() + 0.5
+    answer = run(world.do_command({"command": "pause_at_sim_time", "sim_time_s": target}))
+    assert answer == {"sim_time_s": pytest.approx(target, abs=0.002), "paused": True}
+    time.sleep(0.05)
+    assert sim_time() == answer["sim_time_s"]
+
+    assert run(world.do_command({"command": "resume_sim_time"})) == {"ok": True}
+    time.sleep(0.05)
+    assert sim_time() > answer["sim_time_s"]
+    with pytest.raises(ValueError, match="sim_time_s"):
+        run(world.do_command({"command": "pause_at_sim_time"}))
+
+
 def test_gripper_holding_reports_firm_grasp(cell):
     _, _, gripper = cell
     assert run(gripper.grab()) is True
