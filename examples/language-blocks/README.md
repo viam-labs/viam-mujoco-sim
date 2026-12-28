@@ -218,11 +218,11 @@ uv run python examples/language-blocks/steer_labels.py examples/language-blocks/
   examples/language-blocks/steer-episodes.jsonl examples/language-blocks/steer-labels
 ```
 
-`--dry-run` moves and judges without recording, into `steer-dry.jsonl`. A rerun skips the seeds that succeeded, and
-five episodes in a row with a command not done stop the script. Rehearsal seeds never go into the package. The
-training dataset is made as under [Dataset](#dataset), from `steer-labels/episodes.txt`, which lists the episodes
-of both sets. Its `command_tasks.json` names the placeholder task, which `lerobot-training` needs
-`--label_command_fraction` above 0 to use.
+`--dry-run` moves and judges without recording, into `steer-dry.jsonl`. A rerun skips the seeds that succeeded.
+Five episodes in a row with a command not done stop the script (seeds that had failed before aren't counted).
+Rehearsal seeds never go into the package. The training dataset is made as under [Dataset](#dataset), from
+`steer-labels/episodes.txt`, which lists the episodes of both sets. Its `command_tasks.json` names the placeholder
+task, which `lerobot-training` needs `--label_command_fraction` above 0 to use.
 
 ## Training
 

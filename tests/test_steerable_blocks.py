@@ -1035,6 +1035,24 @@ def test_a_success_starts_the_count_of_episodes_not_done_again(tmp_path, monkeyp
     assert len(lines(tmp_path / "steer-episodes.jsonl")) == 9
 
 
+def test_seeds_that_failed_before_do_not_stop_a_rerun(tmp_path, monkeypatch):
+    failing = {20000, 20002, 20004, 20006, 20008}  # apart, so the first run gets through
+
+    async def episode(robot, seed, *args):
+        return {"seed": seed, "success": seed not in failing, "error": "not done: x", "seconds": 1.0}
+
+    monkeypatch.setattr(steer_expert, "episode", episode)
+    run_expert(SixCell(), tmp_path, "--seeds", "20000-20009")
+    # the rerun skips the successes, so the five come back to back
+    run_expert(SixCell(), tmp_path, "--seeds", "20000-20012")
+    rows = lines(tmp_path / "steer-episodes.jsonl")
+    assert [r["seed"] for r in rows[10:]] == [*sorted(failing), 20010, 20011, 20012]
+    failing |= set(range(20013, 20030))  # fresh seeds still trip the stop, the old ones not counted
+    with pytest.raises(SystemExit, match="5 episodes in a row"):
+        run_expert(SixCell(), tmp_path, "--seeds", "20000-20029")
+    assert lines(tmp_path / "steer-episodes.jsonl")[-1]["seed"] == 20017
+
+
 # -- steer_labels.py ------------------------------------------------------------------
 
 

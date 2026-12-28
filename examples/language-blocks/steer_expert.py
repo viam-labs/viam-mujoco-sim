@@ -11,7 +11,7 @@ sort 20000-20119, branch 21000-21159, switch 22000-22059, recover 23000-23059; t
 Episodes append to steer-episodes.jsonl next to this script; --dry-run records nothing and writes to
 steer-dry.jsonl. A seed whose run fails (an RPC error or timeout) is not written, and one where a command didn't
 end as it should is written with "success": false: run the command again for them. Three errors, or five such
-episodes, in a row stop the script."""
+episodes (not counting seeds that had failed before), in a row stop the script."""
 
 from __future__ import annotations
 
@@ -318,7 +318,8 @@ async def run_seeds(robot, args: argparse.Namespace, out_dir: Path, control: Cap
     errored: list[int] = []
     for seed in b.seeds(args.seeds):
         b.stop_if_cancelled()
-        if capture and seed in b.latest_successes(b.read_rows(out)):
+        rows = b.read_rows(out)
+        if capture and seed in b.latest_successes(rows):
             print(f"seed {seed}: already recorded, skipped", flush=True)
             continue
         try:
@@ -338,7 +339,12 @@ async def run_seeds(robot, args: argparse.Namespace, out_dir: Path, control: Cap
         b.append_row(out, row)
         wins, n = wins + row["success"], n + 1
         print(f"seed {seed}: {'ok' if row['success'] else 'FAIL ' + row['error']} ({row['seconds']} s)", flush=True)
-        undone = 0 if row["success"] else undone + 1
+        # one that failed before is left out of the count: a rerun skips the successes between such seeds, and
+        # would stop at the same ones every time
+        if row["success"]:
+            undone = 0
+        elif not any(r["seed"] == seed and not r["success"] for r in rows):
+            undone += 1
         if undone == UNDONE_IN_A_ROW:
             sys.exit(f"stopped: {undone} episodes in a row were not done. Look at why, then run the same command "
                      f"again. Last: {row['error']}")
