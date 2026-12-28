@@ -884,9 +884,9 @@ def test_an_interrupted_command_must_not_have_lifted_or_binned_its_target():
     command = steer.Command("pick up the red block", "goal", "pick up", "red-block")
     span = steer.Span("subtask", command.text, 0.0, 1.0, command, state, True)
 
-    def judged(span, **moved):
-        places = positions(BLOCKS, None, state.at) | {"red-block": [v / 1000 for v in moved["red"]]}
-        return steer_expert.judge(span, places, False, 100.0, state.at)
+    def judged(span, red, after=None):
+        places = positions(BLOCKS, None, state.at) | {"red-block": [v / 1000 for v in red]}
+        return steer_expert.judge(span, places, False, 100.0, state.at, after or span.before)
 
     assert judged(span, red=(400, -200, 30))
     assert not judged(span, red=(400, -200, b.LIFTED_MM + 5))
@@ -896,6 +896,63 @@ def test_an_interrupted_command_must_not_have_lifted_or_binned_its_target():
     cut = steer.Span("subtask", over.text, 0.0, 1.0, over, carried, True)
     assert judged(cut, red=(500, -100, 200))  # still on its way: lifted, as it was
     assert not judged(cut, red=(*steer.BINS["grey"], 30))
+    assert not judged(cut, red=(500, -100, 30))  # fallen out on the way
+    # where the plan has the block picked up or put down by the cut, that is what must be seen
+    put = steer.Command("put the red block in the grey bin", "goal", "put", "red-block")
+    slot = (*steer._slot(state, "grey"), 30.0)
+    cut = steer.Span("subtask", put.text, 0.0, 1.0, put, state, True)
+    assert judged(cut, red=(500, -100, 200), after=carried)
+    assert not judged(cut, red=(400, -200, 30), after=carried)
+    released = state_of(state.at, b.OPEN, None, {**BLOCKS, "red-block": (*slot[:2], 0.0)})
+    cut = steer.Span("subtask", put.text, 0.0, 1.0, put, carried, True)
+    assert judged(cut, red=slot, after=released)
+    assert not judged(cut, red=(500, -100, 30), after=released)
+
+
+HELD_STARTS = [s for kind in ("branch", "switch") for s in SEEDS[kind]
+               if steer.episode_plan(kind, s, HOME).start.held]
+
+
+class Dropping(SixCell):
+    """The held block falls out 0.5 s into the capture."""
+
+    dropped = False
+
+    async def do_command(self, command, **kwargs):
+        began = next((t for v, t, _ in self.log if v == "start_capture"), None)
+        if "teleop_move" in command and began is not None and self.held and self.clock.time() - began >= 0.5:
+            self.positions[self.held] = [self.tool[0] / 1000, self.tool[1] / 1000, 0.03]
+            self.held, self.dropped = None, True
+        return await super().do_command(command, **kwargs)
+
+
+def test_no_demo_that_loses_its_held_block_succeeds(tmp_path):
+    dropped, passed = 0, []
+    for seed in HELD_STARTS:
+        cell = Dropping()
+        run_expert(cell, tmp_path, "--seeds", str(seed))
+        if cell.dropped:  # not one whose first command has let go by then
+            dropped += 1
+            row = lines(tmp_path / "steer-episodes.jsonl")[-1]
+            passed += [(seed, row["spans"][0]["text"])] if row["success"] else []
+    assert dropped > 30 and passed == []
+
+
+def test_a_block_that_bounces_out_of_the_bin_it_was_opened_over_fails_the_episode(tmp_path):
+    def opens_over_a_bin(seed):
+        plan = steer.episode_plan(steer.kind_of(seed), seed, HOME)
+        return any(s.command.verb == "open" and s.before.held and steer.bin_of(s.before.at) for s in plan.spans)
+
+    class Bouncing(SixCell):
+        async def open(self, **kwargs):
+            held = self.held
+            await super().open()
+            if held and steer.bin_of(self.tool):
+                self.positions[held] = [0.5, -0.1, 0.03]
+
+    run_expert(Bouncing(), tmp_path, "--seeds", str(next(s for s in HELD_STARTS if opens_over_a_bin(s))))
+    (row,) = lines(tmp_path / "steer-episodes.jsonl")
+    assert row["success"] is False and "open the gripper" in row["error"]
 
 
 def test_a_rerun_skips_the_seeds_that_succeeded(tmp_path, capsys):
@@ -954,6 +1011,30 @@ def test_three_failed_seeds_in_a_row_stop_the_recording(tmp_path):
     assert not (tmp_path / "steer-episodes.jsonl").exists()
 
 
+def test_five_episodes_not_done_in_a_row_stop_the_recording(tmp_path):
+    cell = SixCell()
+    cell.slips = 99  # every grasp misses, with nothing raising
+    with pytest.raises(SystemExit) as stopped:
+        run_expert(cell, tmp_path, "--seeds", "20000-20009")
+    assert "5 episodes in a row" in str(stopped.value.code)
+    assert [r["success"] for r in lines(tmp_path / "steer-episodes.jsonl")] == [False] * 5
+    assert cell.log[-1][0] in ("stop_capture", "teleop_stop")
+    cell.slips = 0
+    run_expert(cell, tmp_path, "--seeds", "20000-20001")  # a rerun records them again
+    assert [r["success"] for r in lines(tmp_path / "steer-episodes.jsonl")][5:] == [True, True]
+
+
+def test_a_success_starts_the_count_of_episodes_not_done_again(tmp_path, monkeypatch):
+    outcomes = iter([False] * 4 + [True] + [False] * 4)
+
+    async def episode(robot, seed, *args):
+        return {"seed": seed, "success": next(outcomes), "error": "not done: x", "seconds": 1.0}
+
+    monkeypatch.setattr(steer_expert, "episode", episode)
+    run_expert(SixCell(), tmp_path, "--seeds", "20000-20008")
+    assert len(lines(tmp_path / "steer-episodes.jsonl")) == 9
+
+
 # -- steer_labels.py ------------------------------------------------------------------
 
 
@@ -994,6 +1075,29 @@ def test_the_package_holds_both_sets(tmp_path):
     assert set(pairs) == old_pairs | {(SENTENCE, t) for t in steer_labels.sort_wordings(SENTENCE)}
     assert len(pairs) == len(set(pairs))
     assert json.loads((out / "command_tasks.json").read_text()) == [steer.COMMAND_TASK]
+
+
+def test_rehearsal_demos_stay_out_of_the_package(tmp_path):
+    old = write_rows(tmp_path / "old.jsonl", episode_row(0, "a"))
+    rehearsed = [steer_row(seed, f"r{seed}", SENTENCE if seed < 24005 else steer.COMMAND_TASK)
+                 for seed in (24000, 24004, 24010, 24015, 24020, 24024, 24030, 24033)]
+    new = write_rows(tmp_path / "new.jsonl", steer_row(20000, "c", SENTENCE), *rehearsed)
+    steer_labels.package(old, new, tmp_path / "out")
+    assert (tmp_path / "out" / "episodes.txt").read_text().split() == ["episode:a", "episode:c"]
+    spans = pq.read_table(tmp_path / "out" / "sequence_annotations.parquet")
+    assert set(spans["episode"].to_pylist()) == {"episode:a", "episode:c"}
+    with pytest.raises(SystemExit, match="no successful"):
+        steer_labels.package(old, write_rows(tmp_path / "only.jsonl", *rehearsed), tmp_path / "none")
+
+
+@pytest.mark.parametrize("torn", ["old.jsonl", "new.jsonl"])
+def test_the_package_names_a_torn_line(tmp_path, torn):
+    old = write_rows(tmp_path / "old.jsonl", episode_row(0, "a"))
+    new = write_rows(tmp_path / "new.jsonl", steer_row(20000, "c", SENTENCE))
+    with (tmp_path / torn).open("a") as f:
+        f.write('{"seed": 1, "succ')
+    with pytest.raises(SystemExit, match=f"{torn}.*line 2"):
+        steer_labels.package(old, new, tmp_path / "out")
 
 
 @pytest.mark.parametrize("rows, message", [

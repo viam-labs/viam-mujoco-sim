@@ -10,8 +10,8 @@ sort 20000-20119, branch 21000-21159, switch 22000-22059, recover 23000-23059; t
 
 Episodes append to steer-episodes.jsonl next to this script; --dry-run records nothing and writes to
 steer-dry.jsonl. A seed whose run fails (an RPC error or timeout) is not written, and one where a command didn't
-end as it should is written with "success": false: run the command again for them. Three errors in a row stop
-the script."""
+end as it should is written with "success": false: run the command again for them. Three errors, or five such
+episodes, in a row stop the script."""
 
 from __future__ import annotations
 
@@ -41,6 +41,8 @@ CARRY_MM = b.APPROACH_MM[1]  # set_up's sideways moves: over every block and rim
 DROP_MM = 40.0  # a binned block is let fall this far: set down at table height it is inside the bin's floor
 # how far from where it was asked to be set_up lets the tool or a block be
 AT_MM = 10.0
+HELD_MM = 60.0  # of the tool point: a block this close is in the jaws
+UNDONE_IN_A_ROW = 5  # episodes with a command not done: more means something is wrong, not the seeds
 
 
 async def tool_at(motion) -> b.Point:
@@ -135,7 +137,7 @@ async def _check(robot, state: steer.State) -> None:
     for name in steer.NAMES:
         at = [v * 1000 for v in positions[name]]
         if name == state.held:
-            right = math.dist(at, tool) < 60
+            right = math.dist(at, tool) < HELD_MM
         elif name in state.blocks:
             right = math.dist(at[:2], state.blocks[name][:2]) <= AT_MM and at[2] <= b.LIFTED_MM
         else:
@@ -183,14 +185,31 @@ async def set_up(robot, state: steer.State, clock: b.Clock) -> None:
         await b.finish(b.bounded(motion.do_command({"teleop_stop": True})))
 
 
-def judge(span: steer.Span, positions: dict, holding: bool, opening: float, tool: b.Point) -> bool:
-    """Whether the scene is as the span should leave it: its command done, or, cut short, its target (the block
-    being carried, else the one it was going for) neither binned nor newly lifted."""
-    if not span.interrupted:
-        return steer.done(span.command, span.before, positions, holding, opening, tool)
+def judge(span: steer.Span, positions: dict, holding: bool, opening: float, tool: b.Point,
+          after: steer.State | None) -> bool:
+    """Whether the scene is as the span should leave it. A held block is told by where it is: the gripper's
+    reading can miss once. after: the state the next command is given in, which is what a cut-short span must
+    have reached."""
     held = span.before.held
-    position = positions[held or span.command.target]
-    return steer.where(position) not in steer.BINS and (held is not None or position[2] * 1000 <= b.LIFTED_MM)
+
+    def carried(name: str) -> bool:
+        return math.dist([v * 1000 for v in positions[name]], tool) < HELD_MM
+
+    if span.interrupted:
+        if after.held:
+            return carried(after.held)
+        if held:  # the plan has put it down by the cut
+            return steer.where(positions[held]) == (steer.bin_of(after.blocks[held]) or "table")
+        position = positions[span.command.target]  # never picked up
+        return steer.where(position) not in steer.BINS and position[2] * 1000 <= b.LIFTED_MM
+    verb = span.command.verb
+    if held and verb == "open":
+        over = steer.bin_of(span.before.at)
+        if over and steer.where(positions[held]) != over:
+            return False
+    elif held and verb not in ("pick up", "put", "close") and not carried(held):
+        return False
+    return steer.done(span.command, span.before, positions, holding, opening, tool)
 
 
 async def episode(robot, seed: int, capture: bool, control: Capture, clock: b.Clock) -> dict:
@@ -206,7 +225,9 @@ async def episode(robot, seed: int, capture: bool, control: Capture, clock: b.Cl
     track, task = plan.track, plan.task or steer.COMMAND_TASK
     tag = f"episode:{uuid.uuid4()}"
     last = round(track.t * FPS)
-    ends = {round(s.end_s * FPS): s for s in plan.spans}
+    # each span with the state the next one is given in, by the tick it ends on
+    ends = {round(s.end_s * FPS): (s, z.before if z else None)
+            for s, z in zip(plan.spans, [*plan.spans[1:], None])}
     sent: list[float] = []  # the wall time of each tick
     failed: list[str] = []
     _, at, yaw, grip = track.knots[0]
@@ -223,9 +244,18 @@ async def episode(robot, seed: int, capture: bool, control: Capture, clock: b.Cl
             # before this tick's jaw command, which is the next command's and could undo this one's end
             if tick in ends:
                 seen = await b.bounded(look(world, gripper))
-                if not judge(ends[tick], *seen, await b.bounded(tool_at(motion))):
-                    failed.append(ends[tick].text)
+                span, after = ends[tick]
+                if not judge(span, *seen, await b.bounded(tool_at(motion)), after):
+                    failed.append(span.text)
             point, turned, wanted = track.sample(tick / FPS)
+            # a block that fell out over its bin looks, at the span's end, like one put there
+            if wanted == b.OPEN != grip:
+                span = next(s for s in plan.spans if round(s.start_s * FPS) <= tick < round(s.end_s * FPS))
+                name = span.before.held or (span.command.target if span.command.verb == "put" else None)
+                if name:
+                    positions = (await b.bounded(look(world, gripper)))[0]
+                    if math.dist([v * 1000 for v in positions[name]], await b.bounded(tool_at(motion))) >= HELD_MM:
+                        failed.append(span.text)
             sent.append(clock.time())
             calls = [stream(motion, point, turned)]
             if wanted != grip:
@@ -247,7 +277,7 @@ async def episode(robot, seed: int, capture: bool, control: Capture, clock: b.Cl
 
     return {"controller": "expert", "kind": kind, "episode": tag if capture else None, "seed": seed,
             "plan_seed": seed, "task": task, "success": not failed,
-            "error": "not done: " + "; ".join(failed) if failed else "",
+            "error": "not done: " + "; ".join(dict.fromkeys(failed)) if failed else "",
             "seconds": round(stop - start, 1), "planned_s": track.t,
             "sequence_window": [start, stop] if capture else None,
             "spans": [{"kind": s.kind, "text": s.text, "start": wall(s.start_s), "end": wall(s.end_s)}
@@ -284,7 +314,7 @@ async def run_seeds(robot, args: argparse.Namespace, out_dir: Path, control: Cap
     capture = not args.dry_run
     out = out_dir / ("steer-episodes.jsonl" if capture else "steer-dry.jsonl")
     await control.stop()  # whatever the flags: a killed run can have left it on
-    wins = n = failures = 0
+    wins = n = failures = undone = 0
     errored: list[int] = []
     for seed in b.seeds(args.seeds):
         b.stop_if_cancelled()
@@ -308,6 +338,10 @@ async def run_seeds(robot, args: argparse.Namespace, out_dir: Path, control: Cap
         b.append_row(out, row)
         wins, n = wins + row["success"], n + 1
         print(f"seed {seed}: {'ok' if row['success'] else 'FAIL ' + row['error']} ({row['seconds']} s)", flush=True)
+        undone = 0 if row["success"] else undone + 1
+        if undone == UNDONE_IN_A_ROW:
+            sys.exit(f"stopped: {undone} episodes in a row were not done. Look at why, then run the same command "
+                     f"again. Last: {row['error']}")
     print(f"expert: {wins}/{n}")
     if errored:
         print(f"not recorded: {', '.join(map(str, errored))}. Run the same command again for them.")

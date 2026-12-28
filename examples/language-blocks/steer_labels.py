@@ -50,9 +50,24 @@ def sort_wordings(task: str) -> list[str]:
     return [head.format(**first) + "".join(link.format(**c) for c in rest) for head, link in SORT_TRAIN]
 
 
+REHEARSALS = {seed for _, rehearsal in steer.SEEDS.values() for seed in rehearsal}
+
+
+def _rows(path: Path) -> list[dict]:
+    """b.read_rows, naming the line a killed run or an edit left unreadable."""
+    rows = []
+    for n, line in enumerate(path.read_text().splitlines() if path.exists() else [], 1):
+        if line.strip():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                raise SystemExit(f"{path}: line {n} is not JSON") from None
+    return rows
+
+
 def _kept(path: Path) -> list[dict]:
-    """Each seed's latest successful episode."""
-    kept = [r for _, r in sorted(b.latest_successes(b.read_rows(path)).items())]
+    """Each seed's latest successful episode, rehearsals aside."""
+    kept = [r for seed, r in sorted(b.latest_successes(_rows(path)).items()) if seed not in REHEARSALS]
     if not kept:
         raise SystemExit(f"{path}: no successful episodes")
     unnamed = [r["seed"] for r in kept if not r["episode"]]
