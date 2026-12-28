@@ -857,6 +857,33 @@ def test_a_demo_is_set_up_before_capture_and_tagged_and_labelled(tmp_path, seed)
     assert "sekrit" not in text and "addr" not in text
 
 
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_the_start_is_held_on_camera_before_the_first_tick(tmp_path, flags):
+    """The first frame comes 0.1 to 0.2 s after capture is started: the jaws must not be moving yet."""
+    cell = SixCell()
+    run_expert(cell, tmp_path, "--seeds", "23000", *flags)  # its first command moves the jaws at once
+    plan = steer.episode_plan("recover", 23000, HOME)
+    began = [i for i, c in enumerate(cell.log) if c[0] == "teleop_start"][-1]  # the episode's, not set_up's
+    if not flags:
+        began = next(i for i, c in enumerate(cell.log) if c[0] == "start_capture")
+    jaws = next(i for i in range(began, len(cell.log)) if cell.log[i][0] in ("grab", "open"))
+    held = moves(cell.log[began:jaws])  # the last of them is tick 0's own
+    assert all(m == pytest.approx(list(plan.start.at)) for m in held)
+    waited = cell.log[jaws][1] - cell.log[began][1]
+    # without capture there is also the rest at the start between teleop_start and here
+    assert waited >= 0.3 + (b.START_HOLD_S if flags else 0) - 1e-5
+    assert steer_expert.LEAD_TICKS == 3
+    if flags:
+        return
+    assert len(held) == steer_expert.LEAD_TICKS + 1
+    (row,) = lines(tmp_path / "steer-episodes.jsonl")
+    spans = row["spans"]
+    assert spans[0]["start"] == cell.log[began][1] == row["sequence_window"][0]
+    assert all(x["end"] == y["start"] for x, y in itertools.pairwise(spans))
+    sent = [t for v, t, _ in cell.log[began:] if v == "teleop_move"][steer_expert.LEAD_TICKS:]
+    assert [x["start"] for x in spans[1:]] == [sent[round(x.start_s * 10)] for x in plan.spans[1:]]
+
+
 def test_done_is_judged_before_the_ticks_jaw_command(tmp_path):
     """A command whose end is undone by the jaws the next one moves at once."""
 

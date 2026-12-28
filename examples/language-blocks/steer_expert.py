@@ -42,6 +42,9 @@ DROP_MM = 40.0  # a binned block is let fall this far: set down at table height 
 # how far from where it was asked to be set_up lets the tool or a block be
 AT_MM = 10.0
 HELD_MM = 60.0  # of the tool point: a block this close is in the jaws
+# the start, still, between starting capture and tick 0: the first frame comes 0.1 to 0.2 s after the start, and
+# must show the state the first command is given in, not jaws already moving
+LEAD_TICKS = 3
 UNDONE_IN_A_ROW = 5  # episodes with a command not done: more means something is wrong, not the seeds
 
 
@@ -240,6 +243,9 @@ async def episode(robot, seed: int, capture: bool, control: Capture, clock: b.Cl
         if capture:
             await control.start([f"cmd:{task}", f"seed:{seed}", tag])
         due = clock.monotonic()
+        for _ in range(LEAD_TICKS):  # part of the first span, which starts at start
+            await b.bounded(stream(motion, at, yaw))
+            due = await tick_wait(due, clock)
         for tick in range(last + 1 + TAIL_TICKS):
             # before this tick's jaw command, which is the next command's and could undo this one's end
             if tick in ends:
