@@ -26,6 +26,9 @@ consecutive seeds the orders' counts differ by at most one.
 | 5000-5021 | subtask probe |
 | 6000-6019 | π0.5 single-block baseline check |
 | 10000-10049 | evaluation |
+| 12000-12047 | the steering tests' no-harm evaluation |
+| 20000-23059 | steering demos; 24000-24033 their rehearsals ([Steering demos](#steering-demos)) |
+| 30000-32047 | steering tests ([Steering tests](#steering-tests)) |
 
 | `--condition` | Orders | Instruction |
 |---|---|---|
@@ -190,6 +193,11 @@ bins.
 `move over`, `open` and `close the gripper`, six directions and `hold still`, with how each ends, what the pointed
 forms (`at [x, y]`) mean and what not to send. Give a planner that file.
 
+**The model trained here ignores points.** `commands.json` offers them, but the policy takes the block of that
+colour nearest the gripper whatever the point says: on the `point` runs it got 8 of 8 when the pointed block was the
+nearer of the two and 2 of 12 when it was the farther (one of those two was a tie, 63 mm each). Don't rely on a
+point to choose between two blocks of a colour.
+
 | File | What it is |
 |---|---|
 | `steer.py` | Layouts, start states, the commands and when each is done, the expert's demo plans |
@@ -289,11 +297,14 @@ uv run python $e/steer_report.py $e/steer-*-{obey,recover,long}.jsonl $e/eval-*-
 Rows go to `steer-<controller>-<test>.jsonl`; a rerun runs only what is missing or ended in an error, so move the
 file away before measuring a retrained model. Runs are shuffled. `steer_report.py` counts each condition's own
 seeds, calls a test with fewer than 48 of them `incomplete`, and counts the runs that the controller ended with an
-error: those are failures, so look for a camera or policy-server fault before blaming the policy.
+error: those are failures, so look for a camera or policy-server fault before blaming the policy. It also splits the
+`point` runs by whether the pointed block was the nearer or the farther, shows for `long` what `blocks` gains over
+`full` and `blocks_recover` over `blocks` (neither decides the test), and compares controllers that ran on different
+seeds on the ones they share.
 
 ## Training
 
-Shared arguments for every job:
+Shared arguments for every job, `language-steer` included:
 
 ```
 arms=pick-arm,grippers=pick-gripper,gripper_open=100,gripper_closed=0,cameras="'scene-cam wrist-cam'",image_size=224,fps=10,action_space=joints
@@ -316,6 +327,22 @@ viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-i
 ```
 
 `--labels` needs a `lerobot-training` version that has it.
+
+### `language-steer`
+
+The policy the [steering tests](#steering-tests) were run on: π0.5 trained on both sets of demos (708 episodes).
+Package `steer-labels/` as `steerable-blocks-labels`, as the labels in the [Runbook](#runbook), make the dataset
+from `steer-labels/episodes.txt`, and submit with the shared arguments and:
+
+| Model | Extra arguments |
+|---|---|
+| `language-steer` | `policy=pi05,batch_size=16,steps=19400,labels=viam:<org-id>/steerable-blocks-labels@1,label_mode=language,label_command_fraction=0.5,extra="'--dataset.eval_split=0 --eval_steps=0'"` |
+
+`eval_split=0` trains on every episode (and `eval_steps=0` turns evaluation off). The default split holds out the
+last 10% of each task's episodes, which here would be about 28 of the 60 recovery demos and 53 of the 120 sort
+demos. The job ran on 2 GPUs, so a step is 32 samples: 19,400 steps are 3.56 passes over the 174,437 frames. The
+`pi05` preset already has the LoRA targets the job used. `label_command_fraction` needs a `lerobot-training` version
+that has it.
 
 ## Policy and controller configs
 

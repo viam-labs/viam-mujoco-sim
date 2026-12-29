@@ -19,6 +19,6 @@ registry one from the [main README](../README.md#getting-started). Run scripts f
 | [mobile-pick](mobile-pick/) | `husky-ur5e.json` | `mobile_pick.py`, `sensor_check.py` | A UR5e riding a Husky between two tables |
 | [aloha-handover](aloha-handover/) | `aloha-handover.json` | `aloha_handover.py` | The ALOHA: two arms from one robot file pass a block across a table |
 | [tiago-pick](tiago-pick/) | `tiago-pick.json` | `tiago_pick.py` | A TIAGo++ carries a block from a low table to a shelf |
-| [language-blocks](language-blocks/) | `language-blocks.json` | `expert.py`, `eval.py` | A UR5e bins coloured blocks in the order a sentence gives: demos with language labels, and policy evaluation |
+| [language-blocks](language-blocks/) | `language-blocks.json`, `steerable-blocks.json` | `expert.py`, `eval.py`, `steer_expert.py`, `steer_eval.py` | A UR5e bins coloured blocks in the order a sentence gives, or follows short commands: demos with language labels, and policy evaluation |
 
 [render-compare](render-compare/) is not a cell: it renders cells with the classic and Filament renderers side by side and times them.
