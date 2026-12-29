@@ -2251,3 +2251,80 @@ def test_a_self_driven_run_is_not_a_no_harm_run():
              "order": list(b.COLOURS), "self_driven": False} for i in range(48)]
     later = [{**r, "success": False, "self_driven": True} for r in harm]
     assert "48/48" in verdict(harm + later, 2)
+
+
+# -- steer_report.py: what the headlines rest on -----------------------------------------------------------
+
+
+def points(succeeded):
+    return [result("obey", "point", s, s in succeeded, verb="put") for s in steer_eval.EXTRA_SEEDS]
+
+
+@pytest.mark.parametrize("succeeded, split", [
+    (set(steer_eval.EXTRA_SEEDS), "nearer 8/8, farther 12/12"),
+    ({30101}, "nearer 1/8, farther 0/12"),
+    ({30107}, "nearer 0/8, farther 1/12"),  # 63.3 mm against 63.1: a tie, counted as farther
+])
+def test_point_runs_are_split_by_whether_the_target_was_the_nearer_block(succeeded, split):
+    text = steer_report.report(points(succeeded))
+    assert split in text and "tie" in text
+
+
+def test_no_point_runs_no_split():
+    assert "farther" not in steer_report.report(obedience({}))
+
+
+def test_the_long_task_also_shows_what_one_command_at_a_time_and_recovery_each_add():
+    rows = long_rows([3] * 48, [5] * 48)
+    rows += [result("long", "blocks", 32000 + i, False, placed=4, wrong_bin=0, lost=0, recoveries=0)
+             for i in range(48)]
+    text = steer_report.report(rows)
+    assert "PASS: blocks_recover places +2.00 blocks over full" in verdict(rows, 4)
+    assert "blocks over full +1.00 on 48 paired seeds, sign-flip p <= 0.0001" in text
+    assert "blocks_recover over blocks +1.00 on 48 paired seeds, sign-flip p <= 0.0001" in text
+    assert "p <= 0.0001" in verdict(rows, 4)
+    assert "p = 1.0000" in verdict(long_rows([3] * 48, [3] * 48), 4)
+
+
+def test_the_report_says_how_to_read_the_obey_headline():
+    text = steer_report.report(obedience({}))
+    assert "as if independent" in verdict(obedience({}), 1)
+    assert "heading the right way" in text and "within 4 s" in text
+    assert "README's controller configuration sets squeeze 10" in text
+
+
+def test_controllers_on_different_seeds_are_compared_on_the_shared_ones():
+    ours = obedience({}) + recovery(48, 0, 0)
+    theirs = [{**r, "controller": "base", "success": False} for r in ours if r["seed"] % 1000 < 20]
+    text = steer_report.report(ours + theirs)
+    assert "Same seeds only, obey (60 runs): base 0/60, vla 60/60" in text
+    assert "Same seeds only, recover none (20 runs): base 0/20, vla 20/20" in text
+    assert "Same seeds only, recover commands (20 runs): base 0/20, vla 20/20" in text
+    both = ours + [{**r, "controller": "base"} for r in ours]
+    assert "Same seeds only" not in steer_report.report(both)
+
+
+def test_runs_left_out_for_their_seeds_are_counted():
+    rows = recovery(48, 0, 0) + [result("recover", c, 9, False) for c in ("none", "commands")]
+    rows.append({"controller": "vla", "condition": "seen", "seed": 10000, "success": True, "error": "",
+                 "order": list(b.COLOURS)})
+    assert "3 run(s) outside the tests' seeds or conditions left out." in steer_report.report(rows)
+    assert "left out" not in steer_report.report(recovery(48, 0, 0))
+
+
+@pytest.mark.parametrize("name, row", [
+    ("steer-episodes.jsonl", {"seed": 20000, "success": True}),
+    ("other.jsonl", {"seed": 20000, "success": True}),
+    ("steer-dry.jsonl", {"controller": "vla", "condition": "seen", "seed": 1, "error": ""}),
+])
+def test_the_report_refuses_a_file_that_is_not_results_by_name(tmp_path, name, row):
+    path = write_rows(tmp_path / name, row)
+    with pytest.raises(SystemExit, match=f"{name}: not test results"):
+        steer_report.main([str(path)])
+
+
+def test_the_position_table_says_what_its_columns_count():
+    row = {"controller": "vla", "condition": "seen", "seed": 1, "order": ["red"], "correct": 1, "success": True,
+           "error": "", "self_driven": False, "picks": [{"colour": "red", "wanted": "red"}]}
+    text = report_module.report([row])
+    assert "bounced out" in text.split("1st block")[1] and "binned block" in text

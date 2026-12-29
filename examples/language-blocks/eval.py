@@ -5,8 +5,8 @@ Usage: uv run python examples/language-blocks/eval.py <address> <key-id> <key> -
 
 Per seed: reset and lay out the blocks, start the controller, watch until success, the first mistake or the time
 limit, stop. Appends to eval-<controller>-<condition>.jsonl next to this script; seeds already there without an
-error are skipped, and three seeds with an error in a row stop the script. The address and keys can also come from VIAM_ADDRESS, VIAM_API_KEY_ID and
-VIAM_API_KEY."""
+error are skipped, and three seeds with an error in a row stop the script. The address and keys can also come from
+VIAM_ADDRESS, VIAM_API_KEY_ID and VIAM_API_KEY."""
 
 from __future__ import annotations
 
