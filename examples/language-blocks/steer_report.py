@@ -193,6 +193,8 @@ def _same_seeds(test: str, runs: dict) -> list[str]:
             continue
         shared = set.intersection(*(set(keys) for keys in mine.values()))
         each = ", ".join(f"{c} {sum(mine[c][k] for k in shared)}/{len(shared)}" for c in sorted(mine))
+        if not shared:
+            continue
         lines.append(f"Same seeds only, {name} ({len(shared)} runs): {each}")
     return ["", *lines] if lines else []
 
@@ -217,8 +219,8 @@ def report(rows: list[dict]) -> str:
     grip = ("Grip assist: the README's controller configuration sets squeeze 10 (not read from the config or the "
             "rows). Commands are given and judged from true simulator state.")
     heading = (f"A block command (pick up, put, move above) also passes by heading the right way within "
-               f"{LIMIT_S['obey']:.0f} s ({MIN_TRAVEL_MM:.0f} mm of travel towards the named block), with nothing "
-               "lifted or placed; a put with nothing held is never judged on its bin.")
+               f"{LIMIT_S['obey']:.0f} s ({MIN_TRAVEL_MM:.0f} mm of travel towards the block or bin it is judged on), with "
+               "nothing lifted or placed; a put with nothing held is never judged on its bin.")
     lines = [grip, heading]
     if errors:
         lines.append(f"{errors} row(s) with an error left out.")

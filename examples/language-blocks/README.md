@@ -193,8 +193,8 @@ bins.
 `move over`, `open` and `close the gripper`, six directions and `hold still`, with how each ends, what the pointed
 forms (`at [x, y]`) mean and what not to send. Give a planner that file.
 
-**The model trained here ignores points.** `commands.json` offers them, but the policy takes the block of that
-colour nearest the gripper whatever the point says: on the `point` runs it got 8 of 8 when the pointed block was the
+**The model trained here ignores points.** `commands.json` offers them, but the policy mostly goes for the block of that
+colour nearest the gripper, whatever the point says: on the `point` runs it got 8 of 8 when the pointed block was the
 nearer of the two and 2 of 12 when it was the farther (one of those two was a tie, 63 mm each). Don't rely on a
 point to choose between two blocks of a colour.
 
@@ -339,7 +339,7 @@ from `steer-labels/episodes.txt`, and submit with the shared arguments and:
 | `language-steer` | `policy=pi05,batch_size=16,steps=19400,labels=viam:<org-id>/steerable-blocks-labels@1,label_mode=language,label_command_fraction=0.5,extra="'--dataset.eval_split=0 --eval_steps=0'"` |
 
 `eval_split=0` trains on every episode (and `eval_steps=0` turns evaluation off). The default split holds out the
-last 10% of each task's episodes, which here would be about 28 of the 60 recovery demos and 53 of the 120 sort
+last 10% of each task's episodes, which here would be about 28 of the 160 branch demos and 46 of the 120 sort
 demos. The job ran on 2 GPUs, so a step is 32 samples: 19,400 steps are 3.56 passes over the 174,437 frames. The
 `pi05` preset already has the LoRA targets the job used. `label_command_fraction` needs a `lerobot-training` version
 that has it.
