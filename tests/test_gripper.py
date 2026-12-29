@@ -1,10 +1,8 @@
 import asyncio
-import json
 
 import mujoco
 import numpy as np
 import pytest
-from conftest import example_path
 from grpclib import Status
 from viam.errors import ViamGRPCError
 from viam.proto.app.robot import ComponentConfig
@@ -661,8 +659,17 @@ def on_this_thread(monkeypatch):
 def test_squeeze_keeps_a_block_commanded_at_slightly_looser_than_its_held_reading(sim, monkeypatch, squeeze, holds):
     # what a trained policy sends: the next measured opening, which is what the block holds the jaws at
     on_this_thread(monkeypatch)
-    cfg = json.loads(example_path("language-blocks.json").read_text())
-    sim.configure_world(WorldConfig.from_attrs({"props": [cfg["components"][0]["attributes"]["props"][0]]}))
+    block = {
+        "name": "red-block",
+        "type": "cube",
+        "size": 1,
+        "scale": [0.05, 0.05, 0.05],
+        "position": [0.71, -0.18, 0.03],
+        "mass": 0.1,
+        "color": [0.85, 0.08, 0.08],
+        "static_friction": 1.5,
+    }
+    sim.configure_world(WorldConfig.from_attrs({"props": [block]}))
     arm = ArmHandle(sim, "ur", {"asset": "ur5e"})
     gripper = MujocoGripper("g")
     gripper._handle = GripperHandle(sim, "g", "ur", {"asset": "robotiq_2f85"})
