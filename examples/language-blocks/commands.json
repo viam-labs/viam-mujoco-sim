@@ -1,0 +1,37 @@
+{
+  "notes": {
+    "use": "Send one command at a time, worded exactly as below. <colour> is red, green or blue; <bin> is grey or yellow. There are two blocks of each colour, and the two of a colour always belong in different bins: never name a bin that already holds that colour.",
+    "kinds": "A goal command ends in something visible, and the arm then holds still until the next command. A keep_going command moves slowly (60 mm/s) until another command arrives, or holds at the edge of the work area: x 340 to 660 mm, y -260 to 100 mm, height 100 to 330 mm. The bins are outside that area: move right leads back to it from over the grey bin, move left from over the yellow one.",
+    "directions": "Directions are from the robot's own viewpoint: forward is away from its base (world +x), left is world +y. The scene camera faces the robot, so its picture is mirrored: the robot's left is on the right of the picture, and forward is towards the bottom.",
+    "points": "A command about a block or a bin can point at it: add ' at [x, y]' straight after the word 'block', or after 'bin' in 'move over the <bin> bin'. For example: 'pick up the <colour> block at [x, y]', 'put the <colour> block at [x, y] in the <bin> bin', 'move over the <bin> bin at [x, y]'. x and y are whole numbers: the centre of the object in the scene camera's picture when the command is sent, x to the right and y down from the top left, both scaled to 0 to 255. A point is the only way to say which of two blocks of a colour is meant; without one, the arm takes the block nearest the gripper.",
+    "lag": "A new command does not take effect at once: the arm first finishes motion already planned, for up to about 2 seconds (about 120 mm at the slow speed).",
+    "repeats": "Repeating the goal command just finished is fine: it does nothing more. do_not_send below is about new commands, not such a repeat.",
+    "do_not_send": [
+      "pick up or put while the jaws are closed on nothing: send 'open the gripper', then 'move up', first",
+      "pick up while holding a block",
+      "open the gripper while holding a block, except over a bin or with the block down at table height",
+      "move left, right, forward or back below 100 mm height, or below 125 mm beside a bin",
+      "move forward or back while over a bin",
+      "move down while holding a block over a bin",
+      "a bin that already holds the colour of the block being carried or named",
+      "move above a colour while the gripper is holding that colour or is already over one of them",
+      "put naming a different colour from the block being held",
+      "close the gripper below 100 mm height, beside a block or anywhere else: no demo does. To take a block, send pick up"
+    ]
+  },
+  "commands": [
+    {"text": "pick up the <colour> block", "kind": "goal", "ends": "a block of that colour, from outside the bins, is lifted"},
+    {"text": "put the <colour> block in the <bin> bin", "kind": "goal", "ends": "a block of that colour is in that bin, the gripper open and raised; if nothing is held, it picks one up first"},
+    {"text": "move above the <colour> block", "kind": "goal", "ends": "the gripper is over the block, at travel height"},
+    {"text": "move over the <bin> bin", "kind": "goal", "ends": "the gripper is over the bin"},
+    {"text": "open the gripper", "kind": "goal", "ends": "the jaws stop"},
+    {"text": "close the gripper", "kind": "goal", "ends": "the jaws stop"},
+    {"text": "move left", "kind": "keep_going", "ends": "another command, or the edge of the work area"},
+    {"text": "move right", "kind": "keep_going", "ends": "another command, or the edge of the work area"},
+    {"text": "move forward", "kind": "keep_going", "ends": "another command, or the edge of the work area"},
+    {"text": "move back", "kind": "keep_going", "ends": "another command, or the edge of the work area"},
+    {"text": "move up", "kind": "keep_going", "ends": "another command, or the top of the work area"},
+    {"text": "move down", "kind": "keep_going", "ends": "another command, or 100 mm height, clear of the blocks"},
+    {"text": "hold still", "kind": "goal", "ends": "the arm is at rest"}
+  ]
+}

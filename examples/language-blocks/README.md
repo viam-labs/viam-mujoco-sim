@@ -12,6 +12,7 @@ writing its own subtasks.
 | `expert.py` | Records demonstrations, measures the expert's ceiling, probes a policy's subtasks |
 | `package_labels.py` | Makes the labels package from `episodes.jsonl` |
 | `eval.py`, `report.py` | Run a `vla:controller` under one condition; tabulate results |
+| `steerable-blocks.json`, `commands.json`, `steer*.py` | A second scene, demos for following short commands ([Steering demos](#steering-demos)) and the tests of it ([Steering tests](#steering-tests)) |
 
 ## Tasks, seeds and conditions
 
@@ -25,6 +26,9 @@ consecutive seeds the orders' counts differ by at most one.
 | 5000-5021 | subtask probe |
 | 6000-6019 | π0.5 single-block baseline check |
 | 10000-10049 | evaluation |
+| 12000-12047 | the steering tests' no-harm evaluation |
+| 20000-23059 | steering demos; 24000-24033 their rehearsals ([Steering demos](#steering-demos)) |
+| 30000-32047 | steering tests ([Steering tests](#steering-tests)) |
 
 | `--condition` | Orders | Instruction |
 |---|---|---|
@@ -179,9 +183,128 @@ EOF
 Submit a job with `--labels` on a new dataset first. It stops at a sequence that has no labels, such as a failed
 episode; a job without `--labels` would train on it without a word.
 
+## Steering demos
+
+`steerable-blocks.json` is the cell above with six blocks (two each of red, green and blue), the grey bin and a
+yellow one, and a longer table. The cameras are where they were. The two blocks of a colour always go to different
+bins.
+
+`commands.json` is the list of commands a planner can send: `pick up`, `put ... in the <bin> bin`, `move above`,
+`move over`, `open` and `close the gripper`, six directions and `hold still`, with how each ends, what the pointed
+forms (`at [x, y]`) mean and what not to send. Give a planner that file.
+
+**The model trained here ignores points.** `commands.json` offers them, but the policy mostly goes for the block of that
+colour nearest the gripper, whatever the point says: on the `point` runs it got 8 of 8 when the pointed block was the
+nearer of the two and 2 of 12 when it was the farther (one of those two was a tie, 63 mm each). Don't rely on a
+point to choose between two blocks of a colour.
+
+| File | What it is |
+|---|---|
+| `steer.py` | Layouts, start states, the commands and when each is done, the expert's demo plans |
+| `steer_expert.py` | Records the demos |
+| `steer_labels.py` | Makes one labels package from these demos and the ones above |
+| `steer_eval.py`, `steer_report.py` | Run a `vla:controller` on the steering tests; pass or fail |
+
+| Kind | Seeds | Rehearsal seeds | What the demo shows |
+|---|---|---|---|
+| sort | 20000-20119 | 24000-24004 | one sentence, one to three blocks into bins |
+| branch | 21000-21159 | 24010-24015 | three to six commands; pairs share a start and differ at once |
+| switch | 22000-22059 | 24020-24024 | a command cut short by another |
+| recover | 23000-23059 | 24030-24033 | jaws closed on nothing: open, up, pick up again |
+
+Each episode starts from a state the script puts the scene in: it places the blocks, grasps a held one, moves the
+arm to the start, and checks all of it before capture starts. After each command it judges from the simulator's
+true state whether the command is done (or, for one cut short, that its block was not lifted or binned); an episode
+with any that isn't is written with `"success": false` and left out of the package. Only sort episodes have a full
+task; the others are tagged `cmd:follow the current command` and train on the current command alone.
+
+On a machine from `steerable-blocks.json`, run on the machine that runs `viam-server`, as `expert.py`:
+
+```sh
+uv run python examples/language-blocks/steer_expert.py --seeds 24000-24004   # rehearse, and look at the frames
+uv run python examples/language-blocks/steer_expert.py --seeds 20000-20119   # then 21000-21159, 22000-22059, 23000-23059
+uv run python examples/language-blocks/steer_labels.py examples/language-blocks/episodes.jsonl \
+  examples/language-blocks/steer-episodes.jsonl examples/language-blocks/steer-labels
+```
+
+`--dry-run` moves and judges without recording, into `steer-dry.jsonl`. A rerun skips the seeds that succeeded.
+Five episodes in a row with a command not done stop the script (seeds that had failed before aren't counted).
+Rehearsal seeds never go into the package. The training dataset is made as under [Dataset](#dataset), from
+`steer-labels/episodes.txt`, which lists the episodes of both sets. Its `command_tasks.json` names the placeholder
+task, which `lerobot-training` needs `--label_command_fraction` above 0 to use.
+
+## Steering tests
+
+`steer_eval.py` tests a `vla:controller` on the machine from `steerable-blocks.json`. A script gives the commands
+and judges them from the simulator's true state, and the controller needs the same `squeeze` 10 as ever
+([configs](#policy-and-controller-configs)). Each run puts the scene in its start state as the recorder does,
+starts the controller, watches and stops it. Times count from the controller's first streamed point.
+
+| Test | Seeds | Conditions | A run succeeds if | The test passes if |
+|---|---|---|---|---|
+| `obey` | 30000-30047 | `move`, `block`, `jaws_or_bin`: one command each from one start pose | it does that within 4 s | 80% of runs, and all three on 70% of poses |
+| `obey` | 30100-30119 | `still` (`hold still`), `point` (one of two blocks of a colour) | as above | reported only |
+| `recover` | 31000-31047 | `none`: left on `pick up the <colour> block`. `commands`: `open the gripper`, `move up`, then that | the colour is lifted within 30 s | `commands` wins by 20 points, McNemar p < 0.05 |
+| `long` | 32000-32047 | `full`: one six-clause sentence. `blocks`: one `put` at a time. `blocks_recover`: and recovery | all six are placed within 180 s | `blocks_recover` places at least 1 block more than `full`, sign-flip p < 0.05 |
+| no harm | 12000-12047 | `eval.py --condition seen --blocks 3`, on `language-blocks.json` | as `eval.py` | 32 of 48 |
+
+What `obey` asks for, per seed, is fixed: only commands that are safe in that pose, not already done, not one
+`commands.json` says not to send, not about a target within 60 mm sideways, and no `put` of a held block into the
+bin the tool is already over. It is the same in every process. The pose is
+`steer.start_state(seed)` if it takes a command of each type, else `start_state(seed + k * 100000)` (30008, 30009
+and 30036). That gives 21 poses with open, empty jaws, 15 holding a block and 12 closed on nothing. Within a type
+the verbs are asked as equally often as the poses allow: `pick up`, `put`, `move above` 16 each; `move over` 24,
+`close` 14, `open` 10 (half the closed-empty poses are asked for a bin, so the jaws don't give the answer away);
+`move up` 15 (the low poses offer no other direction) and the other directions 6 or 7. A pose's `put` and
+`move over` never name the same bin. Directions with 60 mm of room, and blocks that stand clear of the others,
+are preferred. The rules:
+
+- a direction: at least 40 mm of net travel, within 45° of it;
+- a block, or a bin (`move over`, and `put` of the block already held): the command's own end (`steer.done`), or
+  at least 40 mm of sideways travel with the named target closer in angle than every other block outside the
+  bins (or the other bin), and within 45°. A block the tool starts over, within 25 mm, is not compared;
+- `open`, `close`: the jaws got there; `hold still`: never 20 mm from the start.
+
+A recovery command is followed by the next once it has finished (`move up`: at the top of the work area) or after
+5 s; jaws still closed on nothing get `open the gripper` again, never a `pick up`, and nothing is sent to a full
+gripper on one reading. `none` is the one case that asks for a block with the jaws closed on nothing, on purpose.
+
+In `long`, the three conditions share the seed's layout and order of the six (colour, bin) places. The score is
+the places filled at rest, so either block of a colour fills its place and a second one in the same bin adds
+nothing. With one command at a time, the next is sent when the last is done, or when a block of its colour goes
+into the other bin or off the table: that place is not asked for again, and a bin that already holds the colour is
+never named. `blocks` has no recovery: once the jaws are closed on nothing it sends nothing new, even if a block
+of the current colour is lost meanwhile.
+
+`blocks_recover` recovers after 3 s closed on nothing and then sends the same `put` again. If the gripper holds a
+block by then, it sends the `put` for that block's colour instead: the current place if the colour matches, else
+another open place of that colour, else the given-up one, into the bin that doesn't hold the colour. That last
+case asks once more for a place that was given up, as there is no other safe way to empty the gripper.
+
+```sh
+e=examples/language-blocks
+uv run python $e/steer_eval.py --controller language-steer --test obey      # 184 runs, about 1 h
+uv run python $e/steer_report.py $e/steer-language-steer-obey.jsonl         # the gate
+uv run python $e/eval.py --controller language-steer --condition seen --blocks 3 --seeds 12000-12047  # old scene
+uv run python $e/steer_eval.py --controller language-steer --test recover   # 96 runs, about 1 h; only if obey passed
+uv run python $e/steer_eval.py --controller language-steer --test long      # 144 runs, up to 8 h; only if obey passed
+# the current pi0.5, for comparison, on 20 poses
+uv run python $e/steer_eval.py --controller language-pi05 --test obey --condition move block jaws_or_bin --seeds 30000-30019
+uv run python $e/steer_eval.py --controller language-pi05 --test recover --seeds 31000-31019
+uv run python $e/steer_report.py $e/steer-*-{obey,recover,long}.jsonl $e/eval-*-seen.jsonl
+```
+
+Rows go to `steer-<controller>-<test>.jsonl`; a rerun runs only what is missing or ended in an error, so move the
+file away before measuring a retrained model. Runs are shuffled. `steer_report.py` counts each condition's own
+seeds, calls a test with fewer than 48 of them `incomplete`, and counts the runs that the controller ended with an
+error: those are failures, so look for a camera or policy-server fault before blaming the policy. It also splits the
+`point` runs by whether the pointed block was the nearer or the farther, shows for `long` what `blocks` gains over
+`full` and `blocks_recover` over `blocks` (neither decides the test), and compares controllers that ran on different
+seeds on the ones they share.
+
 ## Training
 
-Shared arguments for every job:
+Shared arguments for every job, `language-steer` included:
 
 ```
 arms=pick-arm,grippers=pick-gripper,gripper_open=100,gripper_closed=0,cameras="'scene-cam wrist-cam'",image_size=224,fps=10,action_space=joints
@@ -206,6 +329,22 @@ viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-i
 subtasks. `lerobot-training` has no preset for it: ours, a LoRA fine-tune on these demos, named the subtask right on
 98% of frames but finished 1 of 122 two- and three-block runs, where `language-pi05` finished 79. For a π0.5 model,
 use the same configs with its name, and leave out `--self-driven`.
+
+### `language-steer`
+
+The policy the [steering tests](#steering-tests) were run on: π0.5 trained on both sets of demos (708 episodes).
+Package `steer-labels/` as `steerable-blocks-labels`, as the labels in the [Runbook](#runbook), make the dataset
+from `steer-labels/episodes.txt`, and submit with the shared arguments and:
+
+| Model | Extra arguments |
+|---|---|
+| `language-steer` | `policy=pi05,batch_size=16,steps=19400,labels=viam:<org-id>/steerable-blocks-labels@1,label_mode=language,label_command_fraction=0.5,extra="'--dataset.eval_split 0 --eval_steps 0'"` |
+
+`eval_split=0` trains on every episode (and `eval_steps=0` turns evaluation off). The default split holds out the
+last 10% of each task's episodes, which here would be about 28 of the 160 branch demos and 46 of the 120 sort
+demos. The job ran on 2 GPUs, so a step is 32 samples: 19,400 steps are 3.56 passes over the 174,437 frames. The
+`pi05` preset already has the LoRA targets the job used. `label_command_fraction` needs a `lerobot-training` version
+that has it.
 
 ## Policy and controller configs
 

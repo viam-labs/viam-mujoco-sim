@@ -14,7 +14,8 @@ mean share of their status polls that were.
 Where one run has several of steps, seen and wording, they are also paired by seed and order: "difference" is the
 first's success rate less the second's over those pairs. Rows that record picks add, for these three conditions,
 success at each position in the order (among runs that placed all the blocks before it), the lifts of a block other
-than the next one wanted, and medians of the time closed on nothing and of the run."""
+than the next one wanted, and medians of the time closed on nothing and of the run. The position columns count a block
+that went in and bounced out, and the wrong-block picks count lifting a binned block again."""
 
 from __future__ import annotations
 
@@ -117,7 +118,8 @@ def by_position(trials: dict[tuple, dict]) -> list[str]:
                  said(mine, picked, lambda v: str(sum(p["colour"] != p["wanted"] for picks in v for p in picks))),
                  said(mine, empty, median), said(mine, seconds, median))
         table.append(f"| {' | '.join(cells)} |")
-    return table
+    note = "The position columns count a block that went in and bounced out; wrong-block picks count "
+    return [*table, "", note + "lifting a binned block again."]
 
 
 def report(rows: list[dict]) -> str:
