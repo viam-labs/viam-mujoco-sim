@@ -187,15 +187,12 @@ Shared arguments for every job:
 arms=pick-arm,grippers=pick-gripper,gripper_open=100,gripper_closed=0,cameras="'scene-cam wrist-cam'",image_size=224,fps=10,action_space=joints
 ```
 
-Give the three the same `batch_size`, `steps` and GPUs. LeRobot's own FineART-VLA recipe is a full fine-tune
-(batch 8, 30,000 steps); these jobs train LoRA adapters, so if they look undertrained, raise `steps` for all three
-equally.
+Give both the same `batch_size`, `steps` and GPUs.
 
 | Model | Extra arguments |
 |---|---|
 | `language-pi05` | `policy=pi05,batch_size=16,steps=10000` |
 | `language-pi05-para` | `policy=pi05,batch_size=16,steps=10000,labels=viam:<org-id>/language-blocks-labels@1,label_mode=language` |
-| `language-fineart` | `policy=fineart_vla,batch_size=16,steps=10000,labels=viam:<org-id>/language-blocks-labels@1,label_mode=language` |
 
 ```sh
 viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-id> \
@@ -204,6 +201,11 @@ viam train submit custom from-registry --dataset-id=<dataset-id> --org-id=<org-i
 ```
 
 `--labels` needs a `lerobot-training` version that has it.
+
+`language-fineart`, in the commands above and the configs below, stands for a FineART-VLA model, which writes its own
+subtasks. `lerobot-training` has no preset for it: ours, a LoRA fine-tune on these demos, named the subtask right on
+98% of frames but finished 1 of 122 two- and three-block runs, where `language-pi05` finished 79. For a π0.5 model,
+use the same configs with its name, and leave out `--self-driven`.
 
 ## Policy and controller configs
 
