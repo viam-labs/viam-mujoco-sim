@@ -336,7 +336,7 @@ from `steer-labels/episodes.txt`, and submit with the shared arguments and:
 
 | Model | Extra arguments |
 |---|---|
-| `language-steer` | `policy=pi05,batch_size=16,steps=19400,labels=viam:<org-id>/steerable-blocks-labels@1,label_mode=language,label_command_fraction=0.5,extra="'--dataset.eval_split=0 --eval_steps=0'"` |
+| `language-steer` | `policy=pi05,batch_size=16,steps=19400,labels=viam:<org-id>/steerable-blocks-labels@1,label_mode=language,label_command_fraction=0.5,extra="'--dataset.eval_split 0 --eval_steps 0'"` |
 
 `eval_split=0` trains on every episode (and `eval_steps=0` turns evaluation off). The default split holds out the
 last 10% of each task's episodes, which here would be about 28 of the 160 branch demos and 46 of the 120 sort
