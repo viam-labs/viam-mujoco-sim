@@ -55,6 +55,9 @@ from .utils import apply_frame_to_attrs, finite_number, get_attrs, positive_numb
 
 SETTLE_POLL_S = 0.02
 SETTLE_TIMEOUT_S = 10.0
+# "set" with "squeeze" closes further only below this opening (percent): above what a held object leaves
+# the 2F-85 at (50 mm cube: 55 square on, 80 across its diagonal), below what it reads fully open (99.7)
+SQUEEZE_BELOW = 90.0
 
 
 def _mount(name: str, attrs: dict) -> str:
@@ -273,6 +276,15 @@ class MujocoGripper(Gripper, EasyResource):
         # force and suction grippers only latch open or closed
         return Gripper.Properties(percent_open_supported=self._h()._position)
 
+    def _squeeze(self, command: Mapping[str, ValueTypes]) -> float:
+        try:
+            squeeze = finite_number(f"gripper {self.name}", dict(command), "squeeze", 0.0)
+            if not 0.0 <= squeeze <= 100.0:
+                raise ValueError(f"gripper {self.name}: squeeze must be in [0, 100], got {squeeze}")
+        except ValueError as e:
+            raise ViamGRPCError(str(e), Status.INVALID_ARGUMENT) from e
+        return squeeze
+
     async def do_command(
         self,
         command: Mapping[str, ValueTypes],
@@ -286,7 +298,8 @@ class MujocoGripper(Gripper, EasyResource):
             return await asyncio.to_thread(self._position)
         # devrel:so101:gripper's shorthand, which viam-labs:vla's do_command gripper speaks:
         # {"get": true} -> {"position": 0-100}, {"set": 0-100} (100 = open). A sim write never
-        # blocks, so "wait" is accepted and ignored.
+        # blocks, so "wait" is accepted and ignored. A set's "squeeze" (0-100 points) closes further than
+        # asked below SQUEEZE_BELOW: a trained policy's "closed" is the opening a held object left.
         for key in ("set", "get"):
             if key in command and key not in self._warned:
                 self._warned.add(key)
@@ -296,6 +309,9 @@ class MujocoGripper(Gripper, EasyResource):
                 )
         if "set" in command:
             percent = min(max(float(command["set"]), 0.0), 100.0)  # type: ignore[arg-type]
+            squeeze = self._squeeze(command)
+            if percent < SQUEEZE_BELOW:
+                percent = max(percent - squeeze, 0.0)
             self._cancel_move()
             self._closed = await asyncio.to_thread(self._h().set_opening, percent)
             return {"position": percent}
