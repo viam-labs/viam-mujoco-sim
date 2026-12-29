@@ -1,0 +1,21 @@
+{
+  "modules": [
+    {"type": "local", "name": "mujoco-sim", "executable_path": "/ABSOLUTE/PATH/TO/viam-mujoco-sim/run.sh"},
+    {"type": "registry", "name": "viam_capture-control", "module_id": "viam:capture-control", "version": "0.1.1"}
+  ],
+  "components": [
+    {"name": "sim-world", "api": "rdk:component:generic", "model": "viam-labs:mujoco-sim:world", "attributes": {"props": [{"name": "red-block", "type": "cube", "size": 1, "scale": [0.05, 0.05, 0.05], "position": [0.71, -0.18, 0.03], "mass": 0.1, "color": [0.85, 0.08, 0.08], "static_friction": 1.5}, {"name": "green-block", "type": "cube", "size": 1, "scale": [0.05, 0.05, 0.05], "position": [0.71, -0.07, 0.03], "mass": 0.1, "color": [0.08, 0.6, 0.12], "static_friction": 1.5}, {"name": "blue-block", "type": "cube", "size": 1, "scale": [0.05, 0.05, 0.05], "position": [0.71, 0.04, 0.03], "mass": 0.1, "color": [0.08, 0.15, 0.85], "static_friction": 1.5}]}},
+    {"name": "table", "api": "rdk:component:generic", "model": "viam-labs:mujoco-sim:obstacle", "frame": {"parent": "world", "translation": {"x": 500, "y": 50, "z": -5}, "geometry": {"type": "box", "x": 600, "y": 800, "z": 20}}, "attributes": {"world": "sim-world", "color": [0.6, 0.6, 0.62]}},
+    {"name": "bin", "api": "rdk:component:generic", "model": "viam-labs:mujoco-sim:obstacle", "frame": {"parent": "world", "translation": {"x": 500, "y": 300, "z": 5}}, "attributes": {"world": "sim-world", "mesh": "meshes/bin.stl", "scale": [1.5, 1.5, 1], "color": [0.5, 0.5, 0.5]}},
+    {"name": "pick-arm", "api": "rdk:component:arm", "model": "viam-labs:mujoco-sim:arm", "frame": {"parent": "world"}, "attributes": {"world": "sim-world", "asset": "ur5e", "max_joint_deg_s": 60, "max_joint_deg_s2": 120}, "service_configs": [{"type": "data_manager", "attributes": {"capture_methods": [{"method": "JointPositions", "capture_frequency_hz": 0}, {"method": "EndPosition", "capture_frequency_hz": 0}]}}]},
+    {"name": "pick-gripper", "api": "rdk:component:gripper", "model": "viam-labs:mujoco-sim:gripper", "frame": {"parent": "pick-arm", "translation": {"x": 0, "y": 0, "z": 155.8}}, "attributes": {"world": "sim-world", "mount": "pick-arm", "asset": "robotiq_2f85"}, "service_configs": [{"type": "data_manager", "attributes": {"capture_methods": [{"method": "DoCommand", "capture_frequency_hz": 0, "additional_params": {"docommand_input": {"get": true}}}]}}]},
+    {"name": "wrist-cam", "api": "rdk:component:camera", "model": "viam-labs:mujoco-sim:camera", "frame": {"parent": "pick-arm", "translation": {"x": 0, "y": 100, "z": 30}, "orientation": {"type": "quaternion", "value": {"w": 0.9703, "x": 0.2419, "y": 0, "z": 0}}}, "attributes": {"world": "sim-world", "width": 640, "height": 480}, "service_configs": [{"type": "data_manager", "attributes": {"capture_methods": [{"method": "GetImages", "capture_frequency_hz": 0}]}}]},
+    {"name": "scene-cam", "api": "rdk:component:camera", "model": "viam-labs:mujoco-sim:camera", "frame": {"parent": "world", "translation": {"x": 1050, "y": -200, "z": 950}}, "attributes": {"world": "sim-world", "target": [0.47, 0.06, 0.03], "width": 640, "height": 480, "fov_deg": 52}, "service_configs": [{"type": "data_manager", "attributes": {"capture_methods": [{"method": "GetImages", "capture_frequency_hz": 0}]}}]},
+    {"name": "capture-control", "api": "rdk:component:sensor", "model": "viam:capture-control:capture-control-sensor", "attributes": {"default_capture_frequency_hz": 0, "resources": [{"resource_name": "pick-arm", "method": "JointPositions"}, {"resource_name": "pick-arm", "method": "EndPosition"}, {"resource_name": "pick-gripper", "method": "DoCommand"}, {"resource_name": "scene-cam", "method": "GetImages"}, {"resource_name": "wrist-cam", "method": "GetImages"}]}}
+  ],
+  "services": [
+    {"name": "world-state", "api": "rdk:service:world_state_store", "model": "viam-labs:mujoco-sim:world_state", "attributes": {"world": "sim-world"}},
+    {"name": "builtin", "api": "rdk:service:motion", "model": "rdk:builtin:builtin", "attributes": {}},
+    {"name": "data-manager", "api": "rdk:service:data_manager", "model": "rdk:builtin:builtin", "attributes": {"sync_interval_mins": 0.1, "capture_control_sensor": {"name": "capture-control", "key": "overrides"}}, "depends_on": ["capture-control"]}
+  ]
+}
