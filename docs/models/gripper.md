@@ -13,6 +13,7 @@ contacts, so a violent move can tear the object off.
 | `lite6_gripper` (default) | The Lite6's own, in its MJCF | `lite6` | 81.1 mm | its file's gripper bodies, open and closed |
 | `robotiq_2f85` | Robotiq 2F-85 | `ur5e` or your own arm | 155.8 mm | served (fingers open along x, ~100 mm across the pads open) |
 | `robotiq_epick` | Robotiq ePick (suction, one 45 mm cup) | `ur5e` or your own arm | 130 mm | served |
+| `so101_gripper` | The SO-101's own jaw, in its MJCF (open and closed swapped to match its actuator) | `so101` | 99.9 mm, and `x` 6.835 mm (`devrel:so101:gripper` serves this TCP from its kinematics, so a real machine's gripper frame has no translation: add it on a simulated copy) | its file's jaw bodies, open and closed |
 | `aloha` | ALOHA's own, in its robot file (open and closed swapped to match its actuator) | `aloha_left`, `aloha_right` | 0 mm (the arm's end effector is the gripper) | none: the arm's kinematics carry it |
 | `tiago` | TIAGo++'s own, two coupled fingers on one actuator, in its robot file (open 45 mm a finger; open and closed swapped) | `tiago_arm_left`, `tiago_arm_right` | 0 mm (the arm's end effector is between the fingertips) | none: the arm's kinematics carry it |
 

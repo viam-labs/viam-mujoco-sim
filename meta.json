@@ -14,7 +14,7 @@
     {
       "model": "viam-labs:mujoco-sim:arm",
       "api": "rdk:component:arm",
-      "short_description": "A simulated arm: UFactory Lite6, UR5e, or your own MJCF or URDF",
+      "short_description": "A simulated arm: UFactory Lite6, UR5e, SO-101, or your own MJCF or URDF",
       "markdown_link": "docs/models/arm.md"
     },
     {

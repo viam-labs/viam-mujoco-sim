@@ -11,6 +11,7 @@ servos; moves are rate limited by `max_joint_deg_s`.
 |---|---|---|---|
 | `lite6` | UFactory Lite6 with its wide gripper | `[0, 0, 90, 0, 90, 0]` | [viam-ufactory-xarm](https://github.com/viam-modules/viam-ufactory-xarm) |
 | `ur5e` | Universal Robots UR5e, no gripper | `[-90, -90, 90, -90, -90, 0]` | [universal-robots](https://github.com/viam-modules/universal-robots) |
+| `so101` | The Robot Studio SO-101 with its jaw (gripper asset `so101_gripper`); its end effector is the wrist's gripper mount, as on `devrel:so101:arm` | `[0, 0, 0, 0, 0]` | [so-101](https://github.com/viam-devrel/so-101) |
 
 ## Configuration
 
@@ -34,7 +35,7 @@ servos; moves are rate limited by `max_joint_deg_s`.
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `world` | string | Yes | | The world component's name. |
-| `asset` | string | One of `asset`, `mjcf`, `robot` | | A bundled arm: `"lite6"` or `"ur5e"`; with `robot`, a bundled limb: `"aloha_left"`, `"aloha_right"`, `"tiago_torso"`, `"tiago_arm_left"`, `"tiago_arm_right"` or `"tiago_head"`. Its defaults apply; any attribute below set in config wins. |
+| `asset` | string | One of `asset`, `mjcf`, `robot` | | A bundled arm: `"lite6"`, `"ur5e"` or `"so101"`; with `robot`, a bundled limb: `"aloha_left"`, `"aloha_right"`, `"tiago_torso"`, `"tiago_arm_left"`, `"tiago_arm_right"` or `"tiago_head"`. Its defaults apply; any attribute below set in config wins. |
 | `robot` | string | One of `asset`, `mjcf`, `robot` | | A [`viam-labs:mujoco-sim:robot`](robot.md) this arm is a limb of. The arm then drives `joints` in that robot's file and attaches no file of its own. |
 | `mjcf` | string | One of `asset`, `mjcf` | | Your arm's MJCF (`.xml`) or URDF (`.urdf`) file: an absolute path, `~/...`, or a path relative to the module's `assets/`. See [From a URDF](#from-a-urdf). |
 | `mesh_dir` | string | No | `meshes/` beside the file if it exists, else the file's folder | A `.urdf` `mjcf`'s meshes: absolute, `~`, or relative to the file. `package://` paths are looked up there by file name. |

@@ -65,6 +65,22 @@ KNOWN_ASSETS: dict[str, dict[str, Any]] = {
         # vendored from viam-modules/universal-robots@3baa567d (src/kinematics/ur5e.json)
         "kinematics_url": "universal_robots_ur5e/ur5e_kinematics.json",
     },
+    "so101": {
+        # mujoco_menagerie@79a68d43 robotstudio_so101; its jaw is the arm's own
+        # gripper (gripper asset "so101_gripper")
+        "mjcf": "robotstudio_so101/so101.xml",
+        "flange_site": "gripperframe",
+        # vendored from viam-devrel/so-101@e571ed96 (internal/geometry/so101.json),
+        # the kinematics devrel:so101:arm serves by default
+        "kinematics_url": "robotstudio_so101/so101_kinematics.json",
+        # gripperframe is the jaw tip; devrel's "tool" frame is the wrist's gripper
+        # mount, 98 mm back with x out of the mount (devrel:so101:gripper serves the
+        # tip as its own frame), so GetEndPosition matches the real arm's
+        "flange_offset": {
+            "translation": {"x": -98.1, "y": 0.2, "z": -12.0},
+            "orientation": {"o_x": 1.0, "o_y": 0.0, "o_z": 0.0, "theta": -2.8},
+        },
+    },
 }
 # Bundled limbs of a bundled robot file (viam-labs:mujoco-sim:robot): default
 # attributes for an arm with `robot` set. Joint and site names are the file's.
@@ -117,6 +133,8 @@ GRIPPER_ASSETS: dict[str, dict[str, Any]] = {
     "aloha": {"open": 0.037, "closed": 0.002},
     # TIAGo's coupled fingers: ctrl 0 closes them (the default open), 0.045 opens them
     "tiago": {"open": 0.045, "closed": 0.0},
+    # SO-101's jaw: the high end of its ctrlrange (1.74533 rad) opens it, the low end closes it
+    "so101_gripper": {"open": 1.74533, "closed": -0.17453},
 }
 
 MAX_SUBSTEPS = 50
