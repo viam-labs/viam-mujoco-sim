@@ -276,6 +276,46 @@ def test_move_through_without_waiting_at_the_end_returns_at_once(running_sim):
     assert run(arm.get_joint_positions()).values == pytest.approx([-10, 0, 90, 0, 90, 0], abs=0.6)
 
 
+def test_move_to_without_waiting_returns_at_once(running_sim):
+    """devrel:so101:teleop mirrors a leader arm with one MoveToJointPositions per
+    cycle, extra {"wait": false}, and expects the call back at once. Waiting for
+    arrival capped the loop at the arm's settling time."""
+    from viam.components.arm import JointPositions
+
+    MujocoWorld.new(config("sim-world", {"props": [BLOCK]}), {})
+    arm = MujocoArm.new(
+        config("pick-arm", {"world": "sim-world", "asset": "lite6", "max_joint_deg_s": 30}), {}
+    )
+    run(arm.move_to_joint_positions(JointPositions(values=[0, 0, 90, 0, 90, 0])))
+    start = time.monotonic()
+    run(arm.move_to_joint_positions(JointPositions(values=[20, 0, 90, 0, 90, 0]), extra={"wait": False}))
+    assert time.monotonic() - start < 0.3  # 20 deg at 30 deg/s takes 0.67 s
+    assert run(arm.get_joint_positions()).values[0] < 15  # still on its way
+    run(arm.move_to_joint_positions(JointPositions(values=[-10, 0, 90, 0, 90, 0]), extra={"wait": False}))
+    deadline = time.monotonic() + 5
+    while abs(run(arm.get_joint_positions()).values[0] + 10) > 0.6 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert run(arm.get_joint_positions()).values == pytest.approx([-10, 0, 90, 0, 90, 0], abs=0.6)
+
+
+def test_move_to_an_unreachable_target_without_waiting_does_not_stall(running_sim):
+    """A leader can ask for a pose the follower can't reach, such as one through
+    the table. With wait false the call must still return at once instead of
+    running out move_timeout_sec."""
+    from viam.components.arm import JointPositions
+
+    MujocoWorld.new(config("sim-world", {"props": [BLOCK]}), {})
+    arm = MujocoArm.new(
+        config("pick-arm", {"world": "sim-world", "asset": "lite6", "move_timeout_sec": 2}), {}
+    )
+    run(arm.move_to_joint_positions(JointPositions(values=[0, 0, 90, 0, 90, 0])))
+    start = time.monotonic()
+    for _ in range(10):  # j2 and j3 far down drive the flange into the floor
+        run(arm.move_to_joint_positions(JointPositions(values=[0, 120, 170, 0, 90, 0]), extra={"wait": False}))
+    assert time.monotonic() - start < 1.0
+    run(arm.stop())
+
+
 def test_chained_moves_without_waiting_keep_pace(running_sim):
     """Teleop sends a no-wait move every cycle; each must continue from where the
     last was heading (the commanded pose), not restart from the lagging measured
