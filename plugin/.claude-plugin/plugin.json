@@ -1,7 +1,7 @@
 {
   "name": "mujoco-sim",
-  "version": "0.1.17",
-  "description": "Build and test simulated Viam robot cells in MuJoCo from a prompt, with the viam-labs:mujoco-sim module.",
+  "version": "0.2.0",
+  "description": "Moved: the mujoco-sim-cell skill is now in the isaac-sim plugin of viamrobotics/viam-agentic-kit. This plugin only points there.",
   "author": { "name": "Viam Labs" },
   "homepage": "https://github.com/viam-labs/viam-mujoco-sim",
   "repository": "https://github.com/viam-labs/viam-mujoco-sim",

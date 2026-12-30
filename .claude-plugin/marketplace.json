@@ -5,7 +5,7 @@
     {
       "name": "mujoco-sim",
       "source": "./plugin",
-      "description": "Build and test simulated Viam robot cells in MuJoCo from a prompt."
+      "description": "Moved to the isaac-sim plugin of viamrobotics/viam-agentic-kit; this entry only points there."
     }
   ]
 }
